@@ -2,6 +2,9 @@ package settings
 
 import (
 	"errors"
+	"image/png"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -12,6 +15,7 @@ import (
 	"painless/internal/domain"
 	"painless/internal/logging"
 	"painless/internal/state"
+	uitheme "painless/internal/ui/theme"
 )
 
 type fakeBackups struct {
@@ -484,24 +488,6 @@ func tabAfter(emptyTitle string) string {
 	return "Backups"
 }
 
-func TestFormatBytes(t *testing.T) {
-	cases := []struct {
-		in   int64
-		want string
-	}{
-		{0, "0 B"},
-		{512, "512 B"},
-		{1024, "1.0 KiB"},
-		{1536, "1.5 KiB"},
-		{5 * 1024 * 1024, "5.0 MiB"},
-	}
-	for _, tc := range cases {
-		if got := formatBytes(tc.in); got != tc.want {
-			t.Errorf("formatBytes(%d) = %q, want %q", tc.in, got, tc.want)
-		}
-	}
-}
-
 func TestGeneralTabTogglesAutoplay(t *testing.T) {
 	store := state.NewStore()
 	tt := mui.NewTester(New(Options{Store: store}).View, 1000, 800)
@@ -556,5 +542,57 @@ func TestGeneralTabTogglesThumbnails(t *testing.T) {
 
 	if store.ThumbnailsEnabled() {
 		t.Fatal("ThumbnailsEnabled = true after clicking the switch, want false")
+	}
+}
+
+func TestSettingsTabTransitionsAndNarrowViewport(t *testing.T) {
+	screen, _, _, _, _ := newFullScreen()
+	tt := mui.NewTester(screen.View, 720, 520)
+
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+	if tt.FramePending() {
+		t.Fatal("expected initial settings tab mount fade to settle")
+	}
+
+	for _, tab := range []string{"Mobile sync", "Google Drive", "Logs", "General", "Backups"} {
+		if err := tt.Click(tab); err != nil {
+			t.Fatalf("click %s: %v", tab, err)
+		}
+		if !tt.FramePending() {
+			t.Fatalf("expected tab %s switch to animate", tab)
+		}
+		tt.Advance(350 * time.Millisecond)
+		tt.Frame()
+		if tt.FramePending() {
+			t.Fatalf("expected tab %s animation to settle", tab)
+		}
+	}
+}
+
+func TestSettingsCaptureScreenshots(t *testing.T) {
+	dir := os.Getenv("PAINLESS_SCREENSHOT_DIR")
+	if dir == "" {
+		t.Skip("PAINLESS_SCREENSHOT_DIR not set")
+	}
+	screen, _, _, _, _ := newFullScreen()
+	tt := mui.NewTesterWith(func(c *mui.Context) {
+		uitheme.Apply(c)
+		tk := uitheme.Tokens(c)
+		mui.Column(c).Fill().Padding(24, 0, 0).Background(tk.BgLayout).Children(func() {
+			screen.View(c)
+		})
+	}, 1200, 800, mui.TesterOptions{Dark: true})
+	_ = tt.Click("General")
+	tt.Advance(350 * time.Millisecond)
+	tt.Frame()
+
+	f, err := os.Create(filepath.Join(dir, "settings_dark_general.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := png.Encode(f, tt.Image()); err != nil {
+		t.Fatal(err)
 	}
 }

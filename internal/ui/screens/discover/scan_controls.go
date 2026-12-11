@@ -14,82 +14,111 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
 	"github.com/lobehub/lobe-mygo/pkg/field"
+	"github.com/lobehub/lobe-mygo/pkg/lucide"
+	lobemotion "github.com/lobehub/lobe-mygo/pkg/motion"
 	lobetheme "github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"painless/internal/scanner"
+	"painless/internal/ui/components/mediacard"
 )
 
-func (s *Screen) scanControls(c *mui.Context, tk *lobetheme.Tokens) {
+func (s *Screen) scanControls(c *mui.Context, tk *lobetheme.Tokens, reveal *mediacard.Reveal, slot int) {
 	s.mu.RLock()
 	scanning, paused := s.isScanning, s.isPaused
+	executing := s.isExecuting
 	progress, scanErr := s.scanProg, s.lastScanErr
 	s.mu.RUnlock()
 
-	mui.Column(c).Shrink(0).Gap(10).Children(func() {
+	revealCard(c, tk, "scan-controls", reveal, slot, func() {
+		// Section header
+		mui.Row(c).Gap(10).AlignItems(mui.Center).Children(func() {
+			sectionIconBadge(c, lucide.FolderSearch(), tk.Primary, 32, 16)
+			mui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+				mui.Text(c, "Scan Folder for Media").FontSize(14).FontWeight(600)
+				mui.Text(c, "Discover uncataloged media and stage changes before moving files.").
+					FontSize(12).TextColor(tk.TextSecondary)
+			})
+		})
+
 		// 1. Target path input & control buttons
-		mui.Row(c).Gap(12).AlignItems(mui.Center).Children(func() {
-			mui.Row(c).Grow(1).Children(func() {
+		mui.Row(c).Wrap().Gap(8).AlignItems(mui.Center).Children(func() {
+			mui.Column(c).Grow(1).Basis(220).MinWidth(140).Children(func() {
 				field.Input(c, &s.targetPath, field.InputProps{
 					Placeholder: "Enter folder or drive mount to scan (e.g. /media/drive or D:\\)",
+					Prefix:      lucide.Folder(),
 					Size:        lobetheme.Small,
-				}).Width(360)
+				})
 			})
 
-			action.Button(c, "Pick location", action.ButtonProps{
-				Size: lobetheme.Small,
-			}).OnClick(s.pickScanTarget)
+			mui.Row(c).Gap(8).Shrink(0).Children(func() {
+				action.Button(c, "Pick location", action.ButtonProps{
+					Size: lobetheme.Small,
+				}).Disabled(scanning || executing).OnClick(s.pickScanTarget)
 
-			if !scanning {
-				action.Button(c, "Start Scan", action.ButtonProps{
-					Variant: action.Primary,
-					Size:    lobetheme.Small,
-				}).Disabled(s.scannerFactory == nil || s.isExecuting).OnClick(func() {
-					s.startScan()
-				})
-			} else {
-				if paused {
-					action.Button(c, "Resume", action.ButtonProps{
-						Variant: action.Default,
+				if !scanning {
+					action.Button(c, "Start Scan", action.ButtonProps{
+						Variant: action.Primary,
 						Size:    lobetheme.Small,
-					}).OnClick(func() {
-						s.resumeScan()
+					}).Disabled(s.scannerFactory == nil || executing).OnClick(func() {
+						s.startScan()
 					})
 				} else {
-					action.Button(c, "Pause", action.ButtonProps{
+					if paused {
+						action.Button(c, "Resume", action.ButtonProps{
+							Variant: action.Primary,
+							Size:    lobetheme.Small,
+						}).OnClick(func() {
+							s.resumeScan()
+						})
+					} else {
+						action.Button(c, "Pause", action.ButtonProps{
+							Variant: action.Default,
+							Size:    lobetheme.Small,
+						}).OnClick(func() {
+							s.pauseScan()
+						})
+					}
+
+					action.Button(c, "Stop", action.ButtonProps{
 						Variant: action.Default,
 						Size:    lobetheme.Small,
-					}).OnClick(func() {
-						s.pauseScan()
+					}).TextColor(tk.Error).OnClick(func() {
+						s.stopScan()
 					})
 				}
-
-				action.Button(c, "Stop", action.ButtonProps{
-					Variant: action.Default,
-					Size:    lobetheme.Small,
-				}).OnClick(func() {
-					s.stopScan()
-				})
-			}
+			})
 		})
 
 		// 2. Active scan progress bar and status tags
 		if scanning {
-			mui.Column(c).Gap(6).Padding(8, 0).Children(func() {
-				var pct float32 = 0
+			mui.Column(c).Key("scan-progress").Gap(8).Padding(10, 12).Radius(10).
+				Background(tk.BgLayout).Border(1, tk.BorderSecondary).
+				Transition(lobemotion.Collapse()).Children(func() {
+				var pct float32
 				if progress.FilesScanned > 0 {
-					// Approximate progress pulse
+					// Approximate progress pulse while directory traversal runs
 					pct = float32(progress.FilesScanned%100) + 1
+				}
+
+				status := feedback.ProgressActive
+				label := "Scanning filesystem..."
+				barColor := tk.Primary
+				if paused {
+					status = feedback.ProgressNormal
+					label = "Scan paused"
+					barColor = tk.Warning
 				}
 
 				feedback.Progress(c, pct, feedback.ProgressProps{
 					Size:     lobetheme.Small,
-					Color:    tk.Primary,
-					Label:    "Scanning filesystem...",
+					Status:   status,
+					Color:    barColor,
+					Label:    label,
 					ShowInfo: false,
 				})
 
 				// Real-time stat counters
-				mui.Row(c).Gap(8).AlignItems(mui.Center).Children(func() {
+				mui.Row(c).Wrap().Gap(6).AlignItems(mui.Center).Children(func() {
 					display.Tag(c, fmt.Sprintf("%d scanned", progress.FilesScanned), display.TagProps{
 						Size:  lobetheme.Small,
 						Color: display.TagBlue,
@@ -99,24 +128,25 @@ func (s *Screen) scanControls(c *mui.Context, tk *lobetheme.Tokens) {
 						Color: display.TagGreen,
 					})
 					if progress.Duplicates > 0 {
-						display.Tag(c, fmt.Sprintf("%d duplicates", s.scanProg.Duplicates), display.TagProps{
+						display.Tag(c, fmt.Sprintf("%d duplicates", progress.Duplicates), display.TagProps{
 							Size:  lobetheme.Small,
 							Color: display.TagOrange,
 						})
 					}
 
 					if progress.CurrentPath != "" {
-						base := filepath.Base(progress.CurrentPath)
-						mui.Text(c, base).FontSize(11).TextColor(tk.TextTertiary).SingleLine()
+						mui.Text(c, progress.CurrentPath).FontSize(11).Font("monospace").
+							TextColor(tk.TextTertiary).Grow(1).MinWidth(80).TruncateMiddle()
 					}
 				})
 			})
 		}
 
 		if scanErr != "" {
-			feedback.Alert(c, scanErr, feedback.AlertProps{
-				Type:    feedback.Error,
-				Variant: feedback.Soft,
+			feedback.Alert(c.Key("scan-error"), scanErr, feedback.AlertProps{
+				Type:       feedback.Error,
+				Variant:    feedback.Soft,
+				Selectable: true,
 			})
 		}
 	})
@@ -198,6 +228,8 @@ func (s *Screen) startScanLocked(target string, factory ScannerFactory, albumSca
 	s.isScanning = true
 	s.isPaused = false
 	s.lastScanErr = ""
+	s.execFinished = false
+	s.execBannerDismissed = false
 	s.scanProg = scanner.Progress{IsRunning: true}
 
 	var lastProgress time.Time

@@ -1,12 +1,10 @@
 package catalog
 
 import (
-	"fmt"
-	"strings"
-
 	mui "github.com/egoist/mygo/ui"
 
 	"painless/internal/domain"
+	"painless/internal/format"
 	"painless/internal/ui/components/mediagrid"
 )
 
@@ -14,15 +12,16 @@ func (s *Screen) mediaCard(i int, item domain.MediaItem) mediagrid.Item {
 	selected := s.selection.Has(item.ID)
 	duration := ""
 	if item.DurationSeconds != nil && *item.DurationSeconds > 0 {
-		duration = formatDuration(*item.DurationSeconds)
+		duration = format.Duration(*item.DurationSeconds)
 	}
+	name := format.BaseName(item.CurrentRelativePath)
 	return mediagrid.Item{
 		Key:           item.ID,
-		Label:         "card " + baseName(item.CurrentRelativePath),
-		Name:          baseName(item.CurrentRelativePath),
-		SizeLabel:     formatSize(item.FileSize),
+		Label:         "card " + name,
+		Name:          name,
+		SizeLabel:     format.Bytes(uint64(item.FileSize)),
 		DurationLabel: duration,
-		Bitmap:        s.bitmapFor(item),
+		Bitmap:        s.thumbCache.Bitmap(item),
 		Selected:      selected,
 		Menu:          contextItems(selected),
 		OnClick:       func(mods mui.Modifiers) { s.cardClicked(i, item, mods) },
@@ -74,32 +73,4 @@ func (s *Screen) itemKey(i int) int64 {
 		return key
 	}
 	return 0
-}
-
-func baseName(path string) string {
-	if slash := strings.LastIndexAny(path, `/\\`); slash >= 0 {
-		return path[slash+1:]
-	}
-	return path
-}
-
-func formatSize(bytes int64) string {
-	if bytes < 1024 {
-		return fmt.Sprintf("%d B", bytes)
-	}
-	value := float64(bytes)
-	units := []string{"KB", "MB", "GB", "TB"}
-	unit := -1
-	for value >= 1024 && unit < len(units)-1 {
-		value /= 1024
-		unit++
-	}
-	return fmt.Sprintf("%.1f %s", value, units[unit])
-}
-
-func formatDuration(seconds int) string {
-	if seconds < 60 {
-		return fmt.Sprintf("0:%02d", seconds)
-	}
-	return fmt.Sprintf("%d:%02d", seconds/60, seconds%60)
 }

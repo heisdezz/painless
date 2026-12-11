@@ -2,7 +2,6 @@ package dashboard
 
 import (
 	"context"
-	"fmt"
 	"sync"
 	"time"
 
@@ -10,28 +9,36 @@ import (
 	lobetheme "github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"painless/internal/domain"
+	"painless/internal/ui/components/mediacard"
+	"painless/internal/ui/components/thumbcache"
 	uitheme "painless/internal/ui/theme"
+)
+
+const (
+	revealPer      = 18 * time.Millisecond
+	revealMax      = 300 * time.Millisecond
+	revealDuration = 280 * time.Millisecond
 )
 
 // Screen coordinates the main entry landing: drive selection or drive overview dashboard.
 type Screen struct {
 	source        Source
 	driveSource   DriveSource
-	thumbs        Thumbnailer
-	thumbsEnabled func() bool
+	thumbCache    *thumbcache.Cache
 	actions       Actions
 	refreshWindow func()
 
-	mu             sync.RWMutex
-	activeDrive    *domain.DriveInfo
-	stats          Stats
-	recentMedia    []domain.MediaItem
-	recentAlbums   []domain.AlbumSummary
-	drives         []domain.DriveInfo
-	loading        bool
-	lastLoadedAt   time.Time
-	bitmaps        map[string]*mui.Bitmap
-	pendingBitmaps map[string]bool
+	mu           sync.RWMutex
+	activeDrive  *domain.DriveInfo
+	stats        Stats
+	recentMedia  []domain.MediaItem
+	recentAlbums []domain.AlbumSummary
+	drives       []domain.DriveInfo
+	loading      bool
+	lastLoadedAt time.Time
+	drivesReveal *mediacard.Reveal
+	mediaReveal  *mediacard.Reveal
+	albumsReveal *mediacard.Reveal
 }
 
 // New creates an initialized Dashboard screen.
@@ -44,12 +51,11 @@ func New(opts Options) *Screen {
 	s := &Screen{
 		source:        opts.Source,
 		driveSource:   opts.DriveSource,
-		thumbs:        opts.Thumbs,
-		thumbsEnabled: opts.ThumbsEnabled,
 		actions:       actions,
 		refreshWindow: opts.RefreshWindow,
 		activeDrive:   opts.ActiveDrive,
 	}
+	s.thumbCache = thumbcache.New(opts.Thumbs, opts.ThumbsEnabled, s.requestRedraw)
 
 	s.Reload()
 	return s
@@ -62,16 +68,9 @@ func (s *Screen) SetActiveDrive(drive *domain.DriveInfo) {
 	s.stats = Stats{}
 	s.recentMedia = nil
 	s.recentAlbums = nil
-	s.mu.Unlock()
-
-	s.Reload()
-}
-
-// SetSource updates the data source and thumbnailer when a drive database is opened.
-func (s *Screen) SetSource(src Source, thumbs Thumbnailer) {
-	s.mu.Lock()
-	s.source = src
-	s.thumbs = thumbs
+	s.drivesReveal = nil
+	s.mediaReveal = nil
+	s.albumsReveal = nil
 	s.mu.Unlock()
 
 	s.Reload()
@@ -100,9 +99,13 @@ func (s *Screen) Reload() {
 			}
 
 			s.mu.Lock()
+			wasEmpty := len(s.drives) == 0
 			s.drives = drives
 			s.loading = false
 			s.lastLoadedAt = time.Now()
+			if wasEmpty && len(drives) > 0 {
+				s.drivesReveal = mediacard.NewReveal(time.Now(), revealPer, revealMax, revealDuration)
+			}
 			s.mu.Unlock()
 			s.requestRedraw()
 			return
@@ -128,11 +131,20 @@ func (s *Screen) Reload() {
 		}
 
 		s.mu.Lock()
+		wasMediaEmpty := len(s.recentMedia) == 0
+		wasAlbumsEmpty := len(s.recentAlbums) == 0
 		s.stats = stats
 		s.recentMedia = recentMedia
 		s.recentAlbums = recentAlbums
 		s.loading = false
 		s.lastLoadedAt = time.Now()
+		now := time.Now()
+		if wasMediaEmpty && len(recentMedia) > 0 {
+			s.mediaReveal = mediacard.NewReveal(now, revealPer, revealMax, revealDuration)
+		}
+		if wasAlbumsEmpty && len(recentAlbums) > 0 {
+			s.albumsReveal = mediacard.NewReveal(now, revealPer, revealMax, revealDuration)
+		}
 		s.mu.Unlock()
 		s.requestRedraw()
 	}()
@@ -140,6 +152,7 @@ func (s *Screen) Reload() {
 
 // View renders the dashboard or drive picker screen for the current frame.
 func (s *Screen) View(c *mui.Context) {
+	s.thumbCache.Bind(c.Services())
 	uitheme.Apply(c)
 	tk := lobetheme.TokensOf(c)
 
@@ -156,12 +169,16 @@ func (s *Screen) View(c *mui.Context) {
 	mui.Scroll(c).Grow(1).Basis(0).Children(func() {
 		mui.Column(c).Fill().Padding(28, 28, 40).Gap(24).Children(func() {
 			if active == nil || active.Status == "unmounted" {
-				s.drivePicker(c, tk)
+				mui.Column(c.Key("dashboard-picker")).Fill().Gap(24).Children(func() {
+					s.drivePicker(c, tk)
+				})
 			} else {
-				s.driveHeader(c, tk, active)
-				s.statsPanel(c, tk, active)
-				s.recentMediaSection(c, tk)
-				s.recentAlbumsSection(c, tk)
+				mui.Column(c.Key("dashboard-active")).Fill().Gap(24).Children(func() {
+					s.driveHeader(c, tk, active)
+					s.statsPanel(c, tk, active)
+					s.recentMediaSection(c, tk)
+					s.recentAlbumsSection(c, tk)
+				})
 			}
 		})
 	})
@@ -171,18 +188,4 @@ func (s *Screen) requestRedraw() {
 	if s.refreshWindow != nil {
 		s.refreshWindow()
 	}
-}
-
-// formatBytes returns human-readable formatted storage units.
-func formatBytes(bytes uint64) string {
-	const unit = 1024
-	if bytes < unit {
-		return fmt.Sprintf("%d B", bytes)
-	}
-	div, exp := uint64(unit), 0
-	for n := bytes / unit; n >= unit; n /= unit {
-		div *= unit
-		exp++
-	}
-	return fmt.Sprintf("%.0f %cB", float64(bytes)/float64(div), "KMGTPE"[exp])
 }

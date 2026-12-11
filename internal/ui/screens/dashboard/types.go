@@ -14,8 +14,6 @@ type Stats struct {
 	StorageTotal  uint64
 	UsedPercent   float64
 	AlbumLocation string
-	Scanning      bool
-	FoundCount    int
 }
 
 // Source feeds media items, albums, and aggregate stats for the active drive.

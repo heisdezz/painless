@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	mui "github.com/egoist/mygo/ui"
@@ -14,7 +13,10 @@ import (
 	lobetheme "github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"painless/internal/domain"
+	"painless/internal/format"
 	"painless/internal/ui/components/mediacard"
+	"painless/internal/ui/components/mediafilter"
+	"painless/internal/ui/components/thumbcache"
 )
 
 // Source lists media items. *storage.MediaRepo satisfies it.
@@ -77,22 +79,15 @@ type Options struct {
 }
 
 // Screen owns the catalog's filter, selection and thumbnail state. It is
-// used on the UI thread; worker results are collected under mu.
+// used on the UI thread; worker results arrive via channel and thumbCache.
 type Screen struct {
-	source        Source
-	thumbs        Thumbnailer
-	thumbsEnabled func() bool
-	actions       Actions
+	source     Source
+	actions    Actions
+	thumbCache *thumbcache.Cache
 
-	query          string
-	lastQuery      string
-	committedQuery string
-	queryChangedAt time.Time
-	debounceTimer  *time.Timer
-	filter         int
-	lastFilter     int
-	sort           int
-	lastSort       int
+	search mediafilter.DebouncedSearch
+	filter int
+	sort   int
 
 	page      *domain.MediaListPage
 	loadErr   error
@@ -106,31 +101,24 @@ type Screen struct {
 	// fetchKey is the page now being fetched off-thread; results collects
 	// finished fetches for the UI thread to drain; reveal choreographs the
 	// cards' staggered entrance when the first page arrives.
-	fetchKey     string
-	results      chan pageResult
-	reveal       *mediacard.Reveal
-	skeletonGrid mui.GridState
+	fetchKey         string
+	results          chan pageResult
+	reveal           *mediacard.Reveal
+	lastRevealedPage int
+	skeletonGrid     mui.GridState
 
 	grid      mui.GridState
 	selected  int
 	pivot     int
 	selection mui.Selection[int64]
 
-	mu       sync.Mutex
-	pending  map[string]bool
-	fetched  map[string][]byte
-	limits   chan struct{}
 	services mui.Services
-
-	bitmaps map[string]*mui.Bitmap
 }
 
 const (
 	// catalogPageSize is how many items one catalog page loads from SQLite and
 	// renders into the virtualized grid.
 	catalogPageSize = 60
-
-	debounceDelay = 250 * time.Millisecond
 
 	// Reveal choreography of the cards' first entrance: 18ms per card, the
 	// whole wave capped at 360ms of delays, each card rising for 300ms.
@@ -148,27 +136,18 @@ func New(opts Options) *Screen {
 		opts.Actions = NoopActions{}
 	}
 	screen := &Screen{
-		source:        opts.Source,
-		thumbs:        opts.Thumbs,
-		thumbsEnabled: opts.ThumbsEnabled,
-		actions:       opts.Actions,
-		selected:      -1,
-		pivot:         -1,
-		pending:       make(map[string]bool),
-		fetched:       make(map[string][]byte),
-		limits:        make(chan struct{}, 4),
-		bitmaps:       make(map[string]*mui.Bitmap),
-		page:          &domain.MediaListPage{},
-		results:       make(chan pageResult, 1),
-		pageNum:       1,
+		source:     opts.Source,
+		actions:    opts.Actions,
+		thumbCache: thumbcache.New(opts.Thumbs, opts.ThumbsEnabled, nil),
+		selected:   -1,
+		pivot:      -1,
+		page:       &domain.MediaListPage{},
+		results:    make(chan pageResult, 1),
+		pageNum:    1,
 	}
 	screen.grid.Key = func(i int) any { return screen.page.Items[i].ID }
 	screen.grid.Label = func(i int) string {
-		path := screen.page.Items[i].CurrentRelativePath
-		if slash := strings.LastIndexAny(path, `/\\`); slash >= 0 {
-			return path[slash+1:]
-		}
-		return path
+		return format.BaseName(screen.page.Items[i].CurrentRelativePath)
 	}
 	screen.grid.Selected = &screen.selected
 	screen.grid.Selection = &screen.selection
@@ -178,7 +157,8 @@ func New(opts Options) *Screen {
 // View builds one frame of the catalog.
 func (s *Screen) View(c *mui.Context) {
 	s.services = c.Services()
-	s.syncSearch()
+	s.thumbCache.Bind(s.services)
+	s.search.Sync(s.services)
 	s.load()
 	// Match the 28 DIP horizontal padding of the shell's screen heading so
 	// the filter bar and grid line up with the title and keep off the edges.
@@ -190,26 +170,9 @@ func (s *Screen) View(c *mui.Context) {
 	})
 }
 
-// syncSearch commits the query once typing has paused. The timer asks the
-// window for another frame; only the UI thread changes the committed query.
-func (s *Screen) syncSearch() {
-	if s.query != s.lastQuery {
-		s.lastQuery = s.query
-		s.queryChangedAt = time.Now()
-		if s.debounceTimer != nil {
-			s.debounceTimer.Stop()
-		}
-		services := s.services
-		s.debounceTimer = time.AfterFunc(debounceDelay, services.Invalidate)
-	}
-	if s.query != s.committedQuery && time.Since(s.queryChangedAt) >= debounceDelay {
-		s.committedQuery = s.query
-	}
-}
-
 func (s *Screen) load() {
 	s.drainResults()
-	base := pageKey(s.committedQuery, s.filter, s.sort)
+	base := pageKey(s.search.Committed, s.filter, s.sort)
 	if base != s.lastKey {
 		// A new query, filter or sort always restarts at the first page.
 		s.pageNum = 1
@@ -245,6 +208,7 @@ func (s *Screen) drainResults() {
 				continue
 			}
 			wasEmpty := len(s.page.Items) == 0
+			pageChanged := s.pageNum != s.lastRevealedPage
 			s.fetchKey = ""
 			s.loadErr = r.err
 			if r.page == nil {
@@ -262,8 +226,13 @@ func (s *Screen) drainResults() {
 					s.loadedFor = ""
 				}
 			}
-			if wasEmpty && len(s.page.Items) > 0 {
-				s.reveal = mediacard.NewReveal(time.Now(), revealPer, revealMax, revealDuration)
+			if len(s.page.Items) > 0 && (wasEmpty || pageChanged) {
+				s.lastRevealedPage = s.pageNum
+				if wasEmpty {
+					s.reveal = mediacard.NewReveal(time.Now(), revealPer, revealMax, revealDuration)
+				} else {
+					s.reveal = mediacard.NewReveal(time.Now(), 12*time.Millisecond, 180*time.Millisecond, 220*time.Millisecond)
+				}
 			}
 		default:
 			return
@@ -273,28 +242,11 @@ func (s *Screen) drainResults() {
 
 // listParams builds the query the current filter and sort selection mean.
 func (s *Screen) listParams() domain.MediaListParams {
-	params := domain.MediaListParams{
-		Limit:     catalogPageSize,
-		Offset:    (s.pageNum - 1) * catalogPageSize,
-		Search:    s.committedQuery,
-		SortOrder: domain.SortOrderDesc,
-		SortBy:    domain.SortByDate,
-	}
-	switch s.filter {
-	case 1:
-		params.Filter = domain.MediaFilterImages
-	case 2:
-		params.Filter = domain.MediaFilterVideos
-	}
-	switch s.sort {
-	case 1:
-		params.SortOrder = domain.SortOrderAsc
-	case 2:
-		params.SortBy, params.SortOrder = domain.SortByName, domain.SortOrderAsc
-	case 3:
-		params.SortBy = domain.SortBySize
-	}
-	return params
+	return mediafilter.ApplyParams(domain.MediaListParams{
+		Limit:  catalogPageSize,
+		Offset: (s.pageNum - 1) * catalogPageSize,
+		Search: s.search.Committed,
+	}, s.filter, s.sort)
 }
 
 // pageKey identifies a list query: committed search, filter and sort.
@@ -331,61 +283,4 @@ func (s *Screen) SelectedIDs() []int64 {
 		ids = append(ids, id)
 	}
 	return ids
-}
-
-// bitmapFor serves decoded thumbnails from a UI-thread cache and loads
-// missing ones on a bounded worker pool. Workers never touch *mui.Context.
-func (s *Screen) bitmapFor(item domain.MediaItem) *mui.Bitmap {
-	if s.thumbsDisabled() {
-		return nil
-	}
-	if bitmap, ok := s.bitmaps[item.FileHash]; ok {
-		return bitmap
-	}
-	s.mu.Lock()
-	if data, ok := s.fetched[item.FileHash]; ok {
-		delete(s.fetched, item.FileHash)
-		s.mu.Unlock()
-		bitmap, err := mui.DecodeBitmap(data)
-		if err != nil {
-			return nil
-		}
-		s.bitmaps[item.FileHash] = bitmap
-		return bitmap
-	}
-	if s.pending[item.FileHash] || s.thumbs == nil {
-		s.mu.Unlock()
-		return nil
-	}
-	s.pending[item.FileHash] = true
-	services := s.services
-	s.mu.Unlock()
-
-	go func(hash string, media domain.MediaItem) {
-		defer func() {
-			s.mu.Lock()
-			delete(s.pending, hash)
-			s.mu.Unlock()
-		}()
-		select {
-		case s.limits <- struct{}{}:
-			defer func() { <-s.limits }()
-		default:
-			return
-		}
-		data, err := s.thumbs.Get(context.Background(), media)
-		if err != nil {
-			return
-		}
-		s.mu.Lock()
-		s.fetched[hash] = data
-		s.mu.Unlock()
-		services.Invalidate()
-	}(item.FileHash, item)
-	return nil
-}
-
-// thumbsDisabled reports whether the display-thumbnails setting is off.
-func (s *Screen) thumbsDisabled() bool {
-	return s.thumbsEnabled != nil && !s.thumbsEnabled()
 }

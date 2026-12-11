@@ -5,12 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"painless/internal/domain"
+	"painless/internal/format"
 	"painless/internal/gdrive"
 	"painless/internal/library"
 	"painless/internal/logging"
@@ -216,7 +216,7 @@ func (g *GDrive) BackupNow() (string, error) {
 		logf(g.logs, "gdrive", domain.LogLevelError, "backup failed: %v", err)
 		return "", err
 	}
-	message := fmt.Sprintf("Uploaded %s (%s)", res.FileName, formatBytes(res.Size))
+	message := fmt.Sprintf("Uploaded %s (%s)", res.FileName, format.Bytes(uint64(max(0, res.Size))))
 	logf(g.logs, "gdrive", domain.LogLevelInfo, "backup complete: %s", message)
 	return message, nil
 }
@@ -238,9 +238,7 @@ type sqlSnapshotter struct {
 
 // CreateBackup writes a consistent snapshot of the library to backupPath.
 func (s sqlSnapshotter) CreateBackup(backupPath string) error {
-	query := fmt.Sprintf("VACUUM INTO '%s';", strings.ReplaceAll(filepath.ToSlash(backupPath), "'", "''"))
-	_, err := s.db.Exec(query)
-	return err
+	return storage.Snapshot(context.Background(), s.db, backupPath)
 }
 
 // Close stops the drive-event pump. Safe to call twice.
@@ -251,18 +249,4 @@ func (g *GDrive) Close() {
 		g.cancel()
 		g.cancel = nil
 	}
-}
-
-// formatBytes renders a byte count for status messages.
-func formatBytes(n int64) string {
-	const unit = 1024
-	if n < unit {
-		return fmt.Sprintf("%d B", n)
-	}
-	div, exp := int64(unit), 0
-	for m := n / unit; m >= unit; m /= unit {
-		div *= unit
-		exp++
-	}
-	return fmt.Sprintf("%.1f %cB", float64(n)/float64(div), "KMGTPE"[exp])
 }

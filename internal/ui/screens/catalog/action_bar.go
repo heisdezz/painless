@@ -2,12 +2,20 @@ package catalog
 
 import (
 	"fmt"
+	"time"
 
 	mui "github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
+	lobemotion "github.com/lobehub/lobe-mygo/pkg/motion"
 	lobetheme "github.com/lobehub/lobe-mygo/pkg/theme"
 )
+
+var actionBarTransition = mui.ElementTransition{
+	Duration: 160 * time.Millisecond,
+	Ease:     lobemotion.EaseOut,
+	Enter:    &mui.Motion{Y: 8},
+}
 
 func (s *Screen) actionBar(c *mui.Context) {
 	count := s.selection.Len()
@@ -15,9 +23,15 @@ func (s *Screen) actionBar(c *mui.Context) {
 		return
 	}
 	tk := lobetheme.TokensOf(c)
-	mui.Row(c).Shrink(0).Gap(8).Padding(10, 14).Radius(tk.BorderRadius).
-		Background(tk.BgElevated).AlignItems(mui.Center).Children(func() {
-		mui.Text(c, fmt.Sprintf("%d selected", count)).FontWeight(600)
+	bar := mui.Row(c.Key("catalog-action-bar")).Shrink(0).Gap(8).Padding(10, 16).
+		Radius(tk.BorderRadiusLG).Background(tk.BgElevated).Border(1, tk.Border).
+		AlignItems(mui.Center).Transition(actionBarTransition)
+	tk.Elevate(bar, lobetheme.BoxShadowTertiary)
+	bar.Children(func() {
+		mui.Row(c).AlignItems(mui.Center).Gap(6).Children(func() {
+			mui.Icon(c, lucide.CheckSquare()).FontSize(14).TextColor(tk.Primary)
+			mui.Text(c, fmt.Sprintf("%d selected", count)).FontSize(13).FontWeight(600).TextColor(tk.Text)
+		})
 		mui.Box(c).Grow(1)
 		if action.Button(c, "Move to Album...", action.ButtonProps{
 			Variant: action.Primary, Size: lobetheme.Small,

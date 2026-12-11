@@ -3,7 +3,6 @@ package viewer
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"sync"
 	"time"
 
@@ -14,11 +13,9 @@ import (
 	lobetheme "github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"painless/internal/domain"
+	"painless/internal/format"
 	uitheme "painless/internal/ui/theme"
 )
-
-// DriveRoot returns the dynamic path to the mounted drive root.
-type DriveRoot func() string
 
 // Throttler pauses background work (like thumbnails) during active video playback.
 type Throttler interface {
@@ -43,7 +40,6 @@ type Source interface {
 // Options configures the media viewer screen.
 type Options struct {
 	DriveRoot     string
-	DriveRootFunc DriveRoot
 	Throttler     Throttler
 	FileOpener    FileOpener
 	VideoOpener   VideoOpener
@@ -56,7 +52,6 @@ type Options struct {
 // Screen coordinates high-res photo inspection, video playback, and EXIF drawer.
 type Screen struct {
 	driveRoot     string
-	driveRootFunc DriveRoot
 	throttler     Throttler
 	fileOpener    FileOpener
 	videoOpener   VideoOpener
@@ -103,6 +98,20 @@ type Screen struct {
 	videoPanStartX   float32
 	videoPanStartY   float32
 
+	// Image zoom/pan state (mirrors video zoom/pan interaction).
+	imageZoom        float32
+	imagePanX        float32
+	imagePanY        float32
+	imagePointerDown bool
+	imagePanning     bool
+	imageDragX       float32
+	imageDragY       float32
+	imagePanStartX   float32
+	imagePanStartY   float32
+	imageSnapZoom    bool
+
+	stageHandle mui.Handle
+
 	// Scrub state: the slider holds its own value while dragging and seeks
 	// once on release so the player is not restarted every frame.
 	seekPos   float64
@@ -112,15 +121,41 @@ type Screen struct {
 	mu sync.RWMutex
 }
 
+var (
+	viewerEase = mui.CubicBezier(0.22, 1, 0.36, 1)
+
+	canvasTransition = mui.ElementTransition{
+		Duration: 220 * time.Millisecond,
+		Ease:     viewerEase,
+		Width:    true,
+	}
+
+	hudPillTransition = mui.ElementTransition{
+		Duration:     180 * time.Millisecond,
+		ExitDuration: 120 * time.Millisecond,
+		Ease:         mui.EaseOut,
+		Position:     true,
+		Enter:        &mui.Motion{Y: 6, Opacity: 0},
+		Exit:         &mui.Motion{Y: 6, Opacity: 0},
+	}
+
+	imageEnterTransition = mui.ElementTransition{
+		Duration: 180 * time.Millisecond,
+		Ease:     mui.EaseOut,
+		Position: true,
+		Enter:    &mui.Motion{Scale: 0.985, Opacity: 0},
+	}
+
+	zoomButtonAnim = mui.Animation{
+		Duration: 160 * time.Millisecond,
+		Ease:     viewerEase,
+	}
+)
+
 // New creates an initialized media viewer screen.
 func New(opts Options) *Screen {
-	dr := opts.DriveRoot
-	if dr == "" && opts.DriveRootFunc != nil {
-		dr = opts.DriveRootFunc()
-	}
 	return &Screen{
-		driveRoot:     dr,
-		driveRootFunc: opts.DriveRootFunc,
+		driveRoot:     opts.DriveRoot,
 		throttler:     opts.Throttler,
 		fileOpener:    opts.FileOpener,
 		videoOpener:   opts.VideoOpener,
@@ -130,19 +165,27 @@ func New(opts Options) *Screen {
 		onClose:       opts.OnClose,
 		drawerOpen:    true,
 		videoZoom:     1,
+		imageZoom:     1,
 	}
+}
+
+func (s *Screen) resetMediaStateLocked() {
+	s.stopVideoLocked()
+	s.resetImageZoomLocked()
+	s.loadedHash = ""
+	s.currentImageSrc = nil
+	s.imageLoading = false
+	s.imageFailed = false
 }
 
 // Open loads a specific media item by ID using the provided source.
 func (s *Screen) Open(id int64) {
 	s.mu.Lock()
-	s.stopVideoLocked()
+	s.resetMediaStateLocked()
 	s.activeID = id
 	s.currentItem = nil
 	s.loading = true
 	s.loadErr = ""
-	s.loadedHash = ""
-	s.currentImageSrc = nil
 	s.mu.Unlock()
 
 	s.requestRedraw()
@@ -179,7 +222,7 @@ func (s *Screen) Open(id int64) {
 // OpenItem opens the viewer for a specific media item with navigation context.
 func (s *Screen) OpenItem(item domain.MediaItem, allItems []domain.MediaItem) {
 	s.mu.Lock()
-	s.stopVideoLocked()
+	s.resetMediaStateLocked()
 	s.items = allItems
 	s.currentItem = &item
 	s.currentIndex = 0
@@ -190,8 +233,8 @@ func (s *Screen) OpenItem(item domain.MediaItem, allItems []domain.MediaItem) {
 		}
 	}
 	s.activeID = item.ID
-	s.loadedHash = ""
-	s.currentImageSrc = nil
+	s.loading = false
+	s.loadErr = ""
 	s.mu.Unlock()
 
 	s.requestRedraw()
@@ -218,12 +261,10 @@ func (s *Screen) NextItem() {
 		s.mu.Unlock()
 		return
 	}
-	s.stopVideoLocked()
+	s.resetMediaStateLocked()
 	s.currentIndex = (s.currentIndex + 1) % len(s.items)
 	s.currentItem = &s.items[s.currentIndex]
 	s.activeID = s.currentItem.ID
-	s.loadedHash = ""
-	s.currentImageSrc = nil
 	s.mu.Unlock()
 
 	s.requestRedraw()
@@ -236,12 +277,10 @@ func (s *Screen) PrevItem() {
 		s.mu.Unlock()
 		return
 	}
-	s.stopVideoLocked()
+	s.resetMediaStateLocked()
 	s.currentIndex = (s.currentIndex - 1 + len(s.items)) % len(s.items)
 	s.currentItem = &s.items[s.currentIndex]
 	s.activeID = s.currentItem.ID
-	s.loadedHash = ""
-	s.currentImageSrc = nil
 	s.mu.Unlock()
 
 	s.requestRedraw()
@@ -258,9 +297,11 @@ func (s *Screen) ToggleDrawer() {
 // Close closes the viewer and stops active playback.
 func (s *Screen) Close() {
 	s.mu.Lock()
-	s.stopVideoLocked()
+	s.resetMediaStateLocked()
 	s.currentItem = nil
 	s.items = nil
+	s.loading = false
+	s.loadErr = ""
 	s.drawerOpen = false
 	s.mu.Unlock()
 
@@ -277,29 +318,40 @@ func (s *Screen) View(c *mui.Context) {
 
 	s.mu.RLock()
 	itemPtr := s.currentItem
+	loading := s.loading
+	loadErr := s.loadErr
+	drawerOpen := s.drawerOpen
 	s.mu.RUnlock()
 
 	// The stage is the screen's one root, keyed so it never passes for an
 	// element of another screen. Whatever takes the screen away — a rail
 	// item, a shortcut, the window closing — unmounts it, and playback
 	// stops with it instead of running on behind the next screen.
-	stage := mui.Column(c).Key("viewer-stage").Fill()
+	stage := mui.Column(c).Key("viewer-stage").Fill().Background(tk.BgLayout)
 	stage.OnUnmount(s.stopVideo)
 
 	if itemPtr == nil {
 		stage.Center().Children(func() {
-			display.Empty(c, display.EmptyProps{
-				Icon:        lucide.Image(),
-				Title:       "No media selected",
-				Description: "Select an image or video from the Library to inspect.",
-			})
+			switch {
+			case loading:
+				renderStageSpinner(c, tk, "Loading media…")
+			case loadErr != "":
+				s.renderLoadError(c, tk, loadErr)
+			default:
+				display.Empty(c, display.EmptyProps{
+					Icon:        lucide.Image(),
+					Title:       "No media selected",
+					Description: "Select an image or video from the Library to inspect.",
+				})
+			}
 		})
 		return
 	}
 
 	item := *itemPtr
+	isVideo := item.Type() == domain.MediaTypeVideo
 
-	// Global key handlers for gallery navigation
+	// Global key handlers for gallery navigation, inspector, and zoom
 	c.OnWindowShortcut(0, mui.KeyLeft, func() {
 		s.PrevItem()
 	})
@@ -309,30 +361,78 @@ func (s *Screen) View(c *mui.Context) {
 	c.OnWindowShortcut(0, mui.KeyEscape, func() {
 		s.Close()
 	})
+	c.OnWindowShortcut(0, mui.KeyI, func() {
+		s.ToggleDrawer()
+	})
+	if isVideo {
+		c.OnWindowShortcut(0, mui.KeySpace, func() {
+			s.togglePlayPause()
+		})
+	}
+	c.OnWindowShortcut(0, mui.KeyEqual, func() {
+		s.stepActiveZoom(c, isVideo, videoZoomStep)
+	})
+	c.OnWindowShortcut(0, mui.KeyMinus, func() {
+		s.stepActiveZoom(c, isVideo, 1/videoZoomStep)
+	})
+	c.OnWindowShortcut(0, mui.Key0, func() {
+		if isVideo {
+			s.resetVideoZoom()
+		} else {
+			s.resetImageZoom(false)
+		}
+	})
 
-	// Theater layout: slim chrome over a dark stage, inspector rail right.
-	stage.Background(tk.BgBase).Children(func() {
+	// Theater layout: slim chrome over the stage, inspector rail right.
+	stage.Children(func() {
 		// Top bar
-		s.renderTopBar(c, tk, item)
+		s.renderTopBar(c, tk, item, drawerOpen)
 
 		// Stage + inspector rail
 		mui.Row(c).Grow(1).Basis(0).AlignItems(mui.Stretch).Children(func() {
-			mui.Box(c).Grow(1).Basis(0).Children(func() {
-				if item.Type() == domain.MediaTypeVideo {
+			mui.Box(c).Key("viewer-canvas").Grow(1).Basis(0).Transition(canvasTransition).Children(func() {
+				if isVideo {
 					s.renderVideoPlayer(c, tk, &item)
 				} else {
 					s.renderImageViewer(c, tk, &item)
 				}
 			})
-			if s.drawerOpen {
+			if drawerOpen {
 				s.infoRail(c, tk, item)
 			}
 		})
 	})
 }
 
-func (s *Screen) renderTopBar(c *mui.Context, tk *lobetheme.Tokens, item domain.MediaItem) {
-	mui.Row(c).Shrink(0).Height(52).Padding(0, 12).AlignItems(mui.Center).Gap(8).Children(func() {
+func (s *Screen) renderLoadError(c *mui.Context, tk *lobetheme.Tokens, loadErr string) {
+	mui.Column(c).Center().Gap(10).Padding(24).MaxWidth(420).Children(func() {
+		mui.Icon(c, lucide.AlertCircle()).FontSize(32).TextColor(tk.Error)
+		mui.Text(c, "Unable to load media").FontSize(15).FontWeight(600).TextColor(tk.Text)
+		mui.Text(c, loadErr).FontSize(12).TextColor(tk.TextSecondary).TextAlign(mui.Center).Wrap()
+		if s.onClose != nil {
+			mui.Box(c).Padding(4, 0, 0).Children(func() {
+				action.Button(c, "Back to Library", action.ButtonProps{
+					Variant: action.Default,
+					Size:    lobetheme.Middle,
+				}).OnClick(func() {
+					s.Close()
+				})
+			})
+		}
+	})
+}
+
+func renderStageSpinner(c *mui.Context, tk *lobetheme.Tokens, label string) {
+	mui.Column(c).Center().Gap(12).Children(func() {
+		spin := mui.Icon(c, lucide.LoaderCircle()).FontSize(28).TextColor(tk.TextSecondary)
+		spin.Rotate(spin.Loop("stage-loading", time.Second, mui.Linear) * 360)
+		mui.Text(c, label).FontSize(12).TextColor(tk.TextSecondary)
+	})
+}
+
+func (s *Screen) renderTopBar(c *mui.Context, tk *lobetheme.Tokens, item domain.MediaItem, drawerOpen bool) {
+	mui.Row(c).Shrink(0).Height(50).Padding(0, 14).AlignItems(mui.Center).Gap(10).
+		Background(tk.BgContainer).BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).Children(func() {
 		// Back to the library
 		action.ActionIcon(c, lucide.ArrowLeft(), action.ActionIconProps{
 			Size:  lobetheme.Middle,
@@ -341,39 +441,61 @@ func (s *Screen) renderTopBar(c *mui.Context, tk *lobetheme.Tokens, item domain.
 			s.Close()
 		})
 
-		fileName := filepath.Base(item.CurrentRelativePath)
+		fileName := format.BaseName(item.CurrentRelativePath)
 		mui.Text(c, fileName).FontSize(13).FontWeight(600).TextColor(tk.Text).
-			Shrink(0).MinWidth(0).SingleLine()
+			Shrink(1).MinWidth(0).SingleLine().TruncateMiddle()
 
 		s.mu.RLock()
 		total := len(s.items)
 		currIdx := s.currentIndex + 1
 		s.mu.RUnlock()
 		if total > 0 {
-			mui.Text(c, fmt.Sprintf("%d of %d", currIdx, total)).
-				FontSize(12).TextColor(tk.TextTertiary).Shrink(0).SingleLine()
+			mui.Box(c).Padding(2, 8).Radius(999).Background(tk.FillTertiary).
+				Border(1, tk.BorderSecondary).Shrink(0).Children(func() {
+				mui.Text(c, fmt.Sprintf("%d of %d", currIdx, total)).
+					FontSize(11).FontWeight(500).TextColor(tk.TextSecondary).
+					FontFeatures("tnum").SingleLine()
+			})
 		}
 
 		mui.Box(c).Grow(1)
 
-		action.ActionIcon(c, lucide.ChevronLeft(), action.ActionIconProps{
+		prevBtn := action.ActionIcon(c, lucide.ChevronLeft(), action.ActionIconProps{
 			Size:  lobetheme.Middle,
 			Title: "Previous Item",
-		}).OnClick(func() {
+		})
+		if total <= 1 {
+			prevBtn.Disabled(true)
+		}
+		prevBtn.OnClick(func() {
 			s.PrevItem()
 		})
-		action.ActionIcon(c, lucide.ChevronRight(), action.ActionIconProps{
+
+		nextBtn := action.ActionIcon(c, lucide.ChevronRight(), action.ActionIconProps{
 			Size:  lobetheme.Middle,
 			Title: "Next Item",
-		}).OnClick(func() {
+		})
+		if total <= 1 {
+			nextBtn.Disabled(true)
+		}
+		nextBtn.OnClick(func() {
 			s.NextItem()
 		})
-		action.ActionIcon(c, lucide.Info(), action.ActionIconProps{
-			Size:  lobetheme.Middle,
-			Title: "Toggle Media Details",
-		}).OnClick(func() {
+
+		mui.Box(c).Size(1, 16).Background(tk.BorderSecondary).Shrink(0)
+
+		infoBtn := action.ActionIcon(c, lucide.Info(), action.ActionIconProps{
+			Size:   lobetheme.Middle,
+			Active: drawerOpen,
+			Title:  "Toggle Media Details",
+		})
+		if drawerOpen {
+			infoBtn.TextColor(tk.Text)
+		}
+		infoBtn.OnClick(func() {
 			s.ToggleDrawer()
 		})
+
 		action.ActionIcon(c, lucide.X(), action.ActionIconProps{
 			Size:  lobetheme.Middle,
 			Title: "Close Viewer",
@@ -383,22 +505,25 @@ func (s *Screen) renderTopBar(c *mui.Context, tk *lobetheme.Tokens, item domain.
 	})
 }
 
+func (s *Screen) stageCenter(c *mui.Context) (float32, float32) {
+	b := s.stageHandle.Bounds(c)
+	if b.W > 0 && b.H > 0 {
+		return b.W / 2, b.H / 2
+	}
+	return 320, 240
+}
+
+func (s *Screen) stepActiveZoom(c *mui.Context, isVideo bool, factor float32) {
+	cx, cy := s.stageCenter(c)
+	if isVideo {
+		s.zoomVideoAt(cx, cy, factor)
+		return
+	}
+	s.zoomImageAt(cx, cy, factor, false)
+}
+
 func (s *Screen) requestRedraw() {
 	if s.refreshWindow != nil {
 		s.refreshWindow()
 	}
-}
-
-func (s *Screen) getFullPath(relPath string) string {
-	s.mu.RLock()
-	dr := s.driveRoot
-	if dr == "" && s.driveRootFunc != nil {
-		dr = s.driveRootFunc()
-	}
-	s.mu.RUnlock()
-
-	if dr == "" {
-		return relPath
-	}
-	return filepath.Join(dr, relPath)
 }

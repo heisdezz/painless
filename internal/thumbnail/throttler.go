@@ -56,13 +56,6 @@ func (t *Throttler) Resume() {
 	}
 }
 
-// Paused reports whether generation is currently suspended.
-func (t *Throttler) Paused() bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.paused
-}
-
 // Wait blocks while paused, returning early if ctx is cancelled.
 func (t *Throttler) Wait(ctx context.Context) error {
 	for {

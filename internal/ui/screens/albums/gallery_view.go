@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	mui "github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/action"
@@ -11,10 +12,26 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/field"
 	"github.com/lobehub/lobe-mygo/pkg/layout"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
+	lobemotion "github.com/lobehub/lobe-mygo/pkg/motion"
 	lobetheme "github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"painless/internal/domain"
+	"painless/internal/format"
 	"painless/internal/ui/components/mediacard"
+)
+
+var (
+	galleryEnterTransition = mui.ElementTransition{
+		Duration: 200 * time.Millisecond,
+		Ease:     lobemotion.EaseOut,
+		Enter:    &mui.Motion{X: -12},
+	}
+
+	albumCoverFade = mui.ElementTransition{
+		Duration: 180 * time.Millisecond,
+		Ease:     lobemotion.EaseOut,
+		Enter:    &mui.Motion{},
+	}
 )
 
 var galleryFilterOptions = []string{"All", "With media", "Empty"}
@@ -27,7 +44,8 @@ var gallerySortOptions = []field.SelectOption{
 }
 
 func (s *Screen) galleryView(c *mui.Context, tk *lobetheme.Tokens) {
-	mui.Column(c).Grow(1).Basis(0).Gap(12).Children(func() {
+	mui.Column(c.Key("albums-gallery")).Grow(1).Basis(0).Gap(12).
+		Transition(galleryEnterTransition).Children(func() {
 		filtered := s.getFilteredSummaries()
 		s.galleryFilterBar(c, tk, len(filtered))
 
@@ -44,7 +62,8 @@ func (s *Screen) galleryView(c *mui.Context, tk *lobetheme.Tokens) {
 				emptyDesc = "Try a different search or filter."
 			}
 			mui.Scroll(c).Grow(1).Basis(0).Children(func() {
-				mui.Column(c).Fill().Center().Padding(40).Gap(12).Children(func() {
+				empty := mui.Column(c.Key("albums-empty")).Fill().Center().Padding(40).Gap(12)
+				empty.Children(func() {
 					display.Empty(c, display.EmptyProps{
 						Icon:        lucide.Images(),
 						Title:       emptyTitle,
@@ -57,6 +76,7 @@ func (s *Screen) galleryView(c *mui.Context, tk *lobetheme.Tokens) {
 						}).Disabled(s.readOnly).OnClick(func() { s.openCreateModal() })
 					}
 				})
+				mediacard.ApplyMountFade(c, empty, 6, 180*time.Millisecond)
 			})
 			return
 		}
@@ -79,7 +99,7 @@ func (s *Screen) galleryView(c *mui.Context, tk *lobetheme.Tokens) {
 // galleryFilterBar renders the album search input, occupancy filter, count tag,
 // sort selector, and primary create button in a flat borderless bar.
 func (s *Screen) galleryFilterBar(c *mui.Context, tk *lobetheme.Tokens, visibleCount int) {
-	mui.Row(c).Shrink(0).Gap(10).AlignItems(mui.Center).Children(func() {
+	mui.Row(c).Shrink(0).Wrap().Gap(10).AlignItems(mui.Center).Children(func() {
 		field.SearchBar(c, &s.searchQuery, field.SearchBarProps{
 			Placeholder: "Search albums...",
 			Variant:     field.InputFilled,
@@ -95,11 +115,11 @@ func (s *Screen) galleryFilterBar(c *mui.Context, tk *lobetheme.Tokens, visibleC
 		if s.albumsLoading && s.summaryCount() == 0 {
 			display.Tag(c, "Loading…", display.TagProps{
 				Size: lobetheme.Small, Color: display.TagBlue,
-			}).TextColor(tk.TextSecondary).Shrink(0)
+			}).Shrink(0)
 		} else {
 			display.Tag(c, fmt.Sprintf("%d albums", visibleCount), display.TagProps{
-				Size: lobetheme.Small, Color: display.TagBlue,
-			}).TextColor(tk.TextSecondary).Shrink(0)
+				Size: lobetheme.Small, Color: display.TagGray,
+			}).Shrink(0)
 		}
 
 		selected := "name_asc"
@@ -154,16 +174,16 @@ func (s *Screen) gallerySkeleton(c *mui.Context) {
 func (s *Screen) albumCard(c *mui.Context, tk *lobetheme.Tokens, sum domain.AlbumSummary, index int) {
 	c.Key(fmt.Sprintf("album-%d", sum.ID))
 
-	card := mui.Column(c).FillWidth().Radius(tk.BorderRadiusLG).Background(tk.BgContainer).
-		Border(1, tk.BorderSecondary).Clip()
+	card := mui.Column(c).FillWidth().Radius(tk.BorderRadiusLG).Clip()
 	card.Children(func() {
 		// Cover preview from the album's first indexed item; the icon is the
 		// fallback until a thumbnail has been cached.
 		mui.Column(c).Height(130).Background(tk.BgElevated).Center().Clip().
+			Cursor(mui.CursorPointer).
 			OnClick(func() { s.OpenAlbum(sum) }).Children(func() {
 			if sum.PreviewItem != nil {
-				if bitmap := s.bitmapFor(*sum.PreviewItem); bitmap != nil {
-					mui.Image(c, bitmap).FillWidth().Height(130).Fit(mui.Cover)
+				if bitmap := s.thumbCache.Bitmap(*sum.PreviewItem); bitmap != nil {
+					mui.Image(c.Key("cover"), bitmap).FillWidth().Height(130).Fit(mui.Cover).Transition(albumCoverFade)
 					return
 				}
 			}
@@ -173,7 +193,7 @@ func (s *Screen) albumCard(c *mui.Context, tk *lobetheme.Tokens, sum domain.Albu
 		mui.Column(c).Padding(12).Gap(8).Children(func() {
 			mui.Row(c).AlignItems(mui.Center).Gap(6).Children(func() {
 				mui.Text(c, sum.Name).FontSize(14).FontWeight(600).Grow(1).SingleLine().MinWidth(0).
-					OnClick(func() { s.OpenAlbum(sum) })
+					Cursor(mui.CursorPointer).OnClick(func() { s.OpenAlbum(sum) })
 				display.Tag(c, fmt.Sprintf("%d", sum.MediaCount), display.TagProps{
 					Size: lobetheme.Small, Color: display.TagBlue,
 				}).Shrink(0)
@@ -184,7 +204,7 @@ func (s *Screen) albumCard(c *mui.Context, tk *lobetheme.Tokens, sum domain.Albu
 				subtitle = strings.TrimSpace(*sum.Description)
 				subtitleColor = tk.TextSecondary
 			} else if sum.TotalBytes > 0 {
-				subtitle = formatBytes(uint64(sum.TotalBytes))
+				subtitle = format.Bytes(uint64(sum.TotalBytes))
 			} else if sum.MediaCount == 0 {
 				subtitle = "Empty album"
 			} else {
@@ -213,7 +233,11 @@ func (s *Screen) albumCard(c *mui.Context, tk *lobetheme.Tokens, sum domain.Albu
 			})
 		})
 	})
-	mediacard.ApplyReveal(c, card, s.galleryReveal, index)
+	mediacard.ApplyCardMotion(c, card, mediacard.CardMotionProps{
+		Interactive: true,
+		Reveal:      s.galleryReveal,
+		RevealIndex: index,
+	})
 }
 
 func (s *Screen) summaryCount() int {

@@ -4,6 +4,7 @@ import (
 	"math"
 	"os"
 	"strings"
+	"time"
 
 	mui "github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/action"
@@ -15,6 +16,7 @@ import (
 
 	"painless/internal/domain"
 	"painless/internal/logging"
+	"painless/internal/ui/components/mediacard"
 )
 
 // logLevelOptions backs the severity segmented control; index 0 keeps
@@ -52,24 +54,24 @@ func (s *Screen) logsTab(c *mui.Context) {
 	})
 	s.followNewEntries(len(entries))
 
-	mui.Column(c).Fill().Gap(12).Children(func() {
+	col := mui.Column(c.Key("tab-logs")).Fill().Gap(12)
+	col.Children(func() {
 		s.logControls(c)
 		s.logList(c, tk, entries)
 	})
+	mediacard.ApplyMountFade(c, col, 6, 180*time.Millisecond)
 }
 
 // logControls draws the search, level filter, auto-scroll toggle and
 // export button.
 func (s *Screen) logControls(c *mui.Context) {
-	mui.Row(c).Shrink(0).Gap(12).AlignItems(mui.Center).Children(func() {
-		mui.Box(c).Width(280).Shrink(0).Children(func() {
-			field.SearchBar(c, &s.logSearch, field.SearchBarProps{
-				Placeholder: "Filter messages…",
-				Variant:     field.InputFilled,
-				Size:        lobetheme.Small,
-			})
-		})
-		action.Segmented(c, &s.logLevel, logLevelOptions, action.SegmentedProps{})
+	mui.Row(c).Shrink(0).Wrap().Gap(10).AlignItems(mui.Center).Children(func() {
+		field.SearchBar(c, &s.logSearch, field.SearchBarProps{
+			Placeholder: "Filter messages…",
+			Variant:     field.InputFilled,
+			Size:        lobetheme.Small,
+		}).Grow(1).Basis(200).MinWidth(140).MaxWidth(320)
+		action.Segmented(c, &s.logLevel, logLevelOptions, action.SegmentedProps{Size: lobetheme.Small})
 		mui.Box(c).Grow(1)
 
 		mui.Row(c).Shrink(0).Gap(6).AlignItems(mui.Center).Children(func() {
@@ -84,35 +86,43 @@ func (s *Screen) logControls(c *mui.Context) {
 
 // logList draws the filtered entries, newest at the bottom.
 func (s *Screen) logList(c *mui.Context, tk *lobetheme.Tokens, entries []domain.LogEntry) {
-	if len(entries) == 0 {
-		mui.Scroll(c).Grow(1).Basis(0).Children(func() {
-			mui.Column(c).Fill().Center().Padding(48).Children(func() {
-				display.Empty(c, display.EmptyProps{
-					Icon:        lucide.ScrollText(),
-					Title:       "No matching entries",
-					Description: "Adjust the search or level filter, or wait for new activity.",
+	frame := mui.Column(c).Grow(1).Basis(0).Background(tk.BgContainer).
+		Border(1, tk.BorderSecondary).Radius(tk.BorderRadiusLG).Clip()
+	frame.Children(func() {
+		if len(entries) == 0 {
+			mui.Scroll(c).Grow(1).Basis(0).Children(func() {
+				mui.Column(c).Fill().Center().Padding(48).Children(func() {
+					display.Empty(c, display.EmptyProps{
+						Icon:        lucide.ScrollText(),
+						Title:       "No matching entries",
+						Description: "Adjust the search or level filter, or wait for new activity.",
+					})
 				})
 			})
-		})
-		return
-	}
+			return
+		}
 
-	mui.Scroll(c).Grow(1).Basis(0).TrackScroll(&s.logScroll).Children(func() {
-		mui.Column(c).Fill().Gap(2).Children(func() {
-			for _, entry := range entries {
-				e := entry
-				mui.Row(c).Shrink(0).Gap(8).Padding(3, 8).Radius(4).
-					AlignItems(mui.Start).Children(func() {
-					mui.Text(c, e.Timestamp.Local().Format("15:04:05")).
-						FontSize(12).TextColor(tk.TextTertiary).Shrink(0)
-					levelTag(c, e.Level).Shrink(0)
-					if e.Context != "" {
-						mui.Text(c, e.Context).FontSize(12).
-							TextColor(tk.TextSecondary).Width(120).Shrink(0).SingleLine()
+		mui.Scroll(c).Grow(1).Basis(0).TrackScroll(&s.logScroll).Children(func() {
+			mui.Column(c).FillWidth().Padding(8).Gap(2).Children(func() {
+				for i, entry := range entries {
+					e := entry
+					row := mui.Row(c.Key(i)).Shrink(0).Gap(8).Padding(4, 8).Radius(tk.BorderRadiusXS).
+						AlignItems(mui.Start)
+					if row.Hovered() {
+						row.Background(tk.FillQuaternary)
 					}
-					mui.Text(c, e.Message).FontSize(12).Grow(1)
-				})
-			}
+					row.Children(func() {
+						mui.Text(c, e.Timestamp.Local().Format("15:04:05")).
+							FontSize(12).TextColor(tk.TextTertiary).Shrink(0)
+						levelTag(c, e.Level).Shrink(0)
+						if e.Context != "" {
+							mui.Text(c, e.Context).FontSize(12).
+								TextColor(tk.TextSecondary).Width(120).Shrink(0).SingleLine()
+						}
+						mui.Text(c, e.Message).FontSize(12).Grow(1).Basis(0).MinWidth(0)
+					})
+				}
+			})
 		})
 	})
 }

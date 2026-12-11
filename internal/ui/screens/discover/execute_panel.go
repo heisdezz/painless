@@ -2,34 +2,89 @@ package discover
 
 import (
 	"fmt"
+	"strconv"
+	"time"
 
 	mui "github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
+	lobemotion "github.com/lobehub/lobe-mygo/pkg/motion"
 	lobetheme "github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"painless/internal/domain"
+	"painless/internal/fileops"
 )
 
+var executePanelTransition = mui.ElementTransition{
+	Duration: 200 * time.Millisecond,
+	Ease:     lobemotion.EaseOut,
+	Enter:    &mui.Motion{Y: 10},
+	Exit:     &mui.Motion{Y: 10},
+}
+
 func (s *Screen) executePanel(c *mui.Context, tk *lobetheme.Tokens) {
-	if len(s.stagedOps) == 0 || s.isExecuting {
+	s.mu.RLock()
+	opsCount := len(s.stagedOps)
+	summary := s.summary
+	scanning := s.isScanning
+	executing := s.isExecuting
+	execFinished := s.execFinished
+	execReport := s.execReport
+	execErr := s.execErr
+	execCurrent, execTotal := s.execCurrent, s.execTotal
+	dismissed := s.execBannerDismissed
+	s.mu.RUnlock()
+
+	if executing {
+		var pct float32
+		if execTotal > 0 {
+			pct = (float32(execCurrent) / float32(execTotal)) * 100
+		}
+		mui.Column(c).Key("execute-progress").Shrink(0).Padding(12, 16).
+			Background(tk.BgContainer).Border(1, tk.BorderSecondary).Radius(12).Children(func() {
+			feedback.Progress(c, pct, feedback.ProgressProps{
+				Size:     lobetheme.Small,
+				Status:   feedback.ProgressActive,
+				Label:    fmt.Sprintf("Consolidating staged operations (%d of %d)...", execCurrent, execTotal),
+				ShowInfo: true,
+			})
+		})
 		return
 	}
 
-	total := len(s.stagedOps)
-	albumCount := 0
-	for _, c := range s.summary.AlbumMoveCount {
-		albumCount += c
+	if opsCount == 0 {
+		if execFinished && !dismissed {
+			title, desc, alertType := consolidationResultBanner(execReport, execErr)
+			feedback.Alert(c.Key("execute-result-banner"), title, feedback.AlertProps{
+				Type:        alertType,
+				Variant:     feedback.Soft,
+				Description: desc,
+				Closed:      &dismissed,
+				Selectable:  execErr != "",
+			})
+			if dismissed {
+				s.mu.Lock()
+				s.execBannerDismissed = true
+				s.mu.Unlock()
+			}
+		}
+		return
 	}
-	unknownCount := s.summary.UnknownCount
-	deleteCount := s.summary.DeleteCount
+
+	albumCount := 0
+	for _, cnt := range summary.AlbumMoveCount {
+		albumCount += cnt
+	}
+	unknownCount := summary.UnknownCount
+	deleteCount := summary.DeleteCount
 
 	desc := fmt.Sprintf("%d items queued: %d into albums, %d into unknown/, %d for deletion.",
-		total, albumCount, unknownCount, deleteCount)
+		opsCount, albumCount, unknownCount, deleteCount)
 
-	mui.Row(c).Shrink(0).Padding(12, 16).Background(tk.BgElevated).
-		Radius(8).AlignItems(mui.Center).Children(func() {
-		mui.Row(c).Grow(1).Children(func() {
+	mui.Row(c).Key("execute-panel").Shrink(0).Gap(12).Padding(12, 16).
+		Background(tk.BgContainer).Border(1, tk.BorderSecondary).
+		Radius(12).AlignItems(mui.Center).Transition(executePanelTransition).Children(func() {
+		mui.Column(c).Grow(1).MinWidth(0).Children(func() {
 			feedback.Alert(c, "Staging Ready", feedback.AlertProps{
 				Type:        feedback.Info,
 				Variant:     feedback.Soft,
@@ -40,7 +95,7 @@ func (s *Screen) executePanel(c *mui.Context, tk *lobetheme.Tokens) {
 		action.Button(c, "Consolidate & Execute", action.ButtonProps{
 			Variant: action.Primary,
 			Size:    lobetheme.Middle,
-		}).Disabled(s.isScanning).OnClick(func() {
+		}).Shrink(0).Disabled(scanning).OnClick(func() {
 			s.mu.Lock()
 			s.modalOpen = true
 			s.isExecuting = false
@@ -53,16 +108,55 @@ func (s *Screen) executePanel(c *mui.Context, tk *lobetheme.Tokens) {
 	})
 }
 
+func consolidationResultBanner(report *fileops.ExecutionReport, execErr string) (title, desc string, alertType feedback.AlertType) {
+	if execErr != "" || (report != nil && report.FailedCount > 0) {
+		moved, deleted, failed := 0, 0, 0
+		if report != nil {
+			moved, deleted, failed = report.MovedCount, report.DeletedCount, report.FailedCount
+		}
+		if moved+deleted > 0 {
+			title = "Consolidation Completed with Errors"
+			alertType = feedback.Warning
+		} else {
+			title = "Consolidation Failed"
+			alertType = feedback.Error
+		}
+		desc = fmt.Sprintf("Moved %d files, deleted %d items, failed %d.", moved, deleted, failed)
+		if execErr != "" {
+			desc += " " + execErr
+		}
+		return title, desc, alertType
+	}
+	if report != nil {
+		return "Consolidation Complete",
+			fmt.Sprintf("Successfully moved %d files and deleted %d items.", report.MovedCount, report.DeletedCount),
+			feedback.Success
+	}
+	return "Consolidation Complete", "Staged operations finished.", feedback.Success
+}
+
 func (s *Screen) confirmModal(c *mui.Context, tk *lobetheme.Tokens) {
 	if !s.modalOpen {
 		return
 	}
 
+	s.mu.RLock()
+	executing := s.isExecuting
+	execFinished := s.execFinished
+	execCurrent, execTotal := s.execCurrent, s.execTotal
+	execReport := s.execReport
+	execErr := s.execErr
+	totalOps := len(s.stagedOps)
+	summary := s.summary
+	s.mu.RUnlock()
+
 	okText := "Confirm & Execute"
-	if s.execFinished {
+	cancelText := "Cancel"
+	if execFinished {
 		okText = "Done"
+		cancelText = "Close"
 	}
-	if s.isExecuting {
+	if executing {
 		okText = "Working..."
 	}
 
@@ -70,18 +164,19 @@ func (s *Screen) confirmModal(c *mui.Context, tk *lobetheme.Tokens) {
 		Title:      "Consolidate Files on Drive",
 		Width:      540,
 		OkText:     okText,
-		CancelText: "Cancel",
+		CancelText: cancelText,
 	}, func() {
 		mui.Column(c).Padding(8, 0).Gap(14).Children(func() {
-			if s.isExecuting {
-				var pct float32 = 0
-				if s.execTotal > 0 {
-					pct = (float32(s.execCurrent) / float32(s.execTotal)) * 100
+			if executing {
+				var pct float32
+				if execTotal > 0 {
+					pct = (float32(execCurrent) / float32(execTotal)) * 100
 				}
 				feedback.Progress(c, pct, feedback.ProgressProps{
 					Size:     lobetheme.Small,
+					Status:   feedback.ProgressActive,
 					Color:    tk.Primary,
-					Label:    fmt.Sprintf("Relocating item %d of %d...", s.execCurrent, s.execTotal),
+					Label:    fmt.Sprintf("Relocating item %d of %d...", execCurrent, execTotal),
 					ShowInfo: true,
 				})
 				mui.Text(c, "Please keep the drive connected while operations are in progress.").
@@ -89,12 +184,18 @@ func (s *Screen) confirmModal(c *mui.Context, tk *lobetheme.Tokens) {
 				return
 			}
 
-			if s.execFinished && s.execReport != nil {
-				feedback.Alert(c, "Consolidation Complete", feedback.AlertProps{
-					Type:        feedback.Success,
+			if execFinished {
+				title, desc, alertType := consolidationResultBanner(execReport, execErr)
+				feedback.Alert(c, title, feedback.AlertProps{
+					Type:        alertType,
 					Variant:     feedback.Soft,
-					Description: fmt.Sprintf("Successfully moved %d files, deleted %d items. Failed: %d.", s.execReport.MovedCount, s.execReport.DeletedCount, s.execReport.FailedCount),
+					Description: desc,
+					Selectable:  execErr != "",
 				})
+				if totalOps > 0 {
+					mui.Text(c, fmt.Sprintf("%d remaining items stay queued in staging so you can retry.", totalOps)).
+						FontSize(12).TextColor(tk.TextSecondary)
+				}
 				return
 			}
 
@@ -108,26 +209,29 @@ func (s *Screen) confirmModal(c *mui.Context, tk *lobetheme.Tokens) {
 				Description: "Files will be moved into structured directories (albums/ and unknown/). Existing filenames with duplicate contents will be preserved, and name collisions will be safely suffixed.",
 			})
 
-			mui.Column(c).Gap(4).Children(func() {
-				mui.Text(c, fmt.Sprintf("• Total operations: %d", len(s.stagedOps))).FontSize(12)
-				mui.Text(c, fmt.Sprintf("• Files destined for named albums: %d", len(s.stagedOps)-s.summary.UnknownCount-s.summary.DeleteCount)).FontSize(12)
-				mui.Text(c, fmt.Sprintf("• Files destined for unorganized unknown/: %d", s.summary.UnknownCount)).FontSize(12)
-				if s.summary.DeleteCount > 0 {
-					mui.Text(c, fmt.Sprintf("• Files scheduled for physical deletion: %d", s.summary.DeleteCount)).FontSize(12).TextColor(tk.Error)
+			albumOps := totalOps - summary.UnknownCount - summary.DeleteCount
+			mui.Column(c).Gap(6).Padding(10, 14).Radius(8).Background(tk.BgLayout).
+				Border(1, tk.BorderSecondary).Children(func() {
+				modalSummaryRow(c, tk, "Total operations", strconv.Itoa(totalOps), tk.Text)
+				modalSummaryRow(c, tk, "Named album moves", strconv.Itoa(albumOps), tk.Primary)
+				modalSummaryRow(c, tk, "Unorganized (unknown/)", strconv.Itoa(summary.UnknownCount), tk.TextSecondary)
+				if summary.DeleteCount > 0 {
+					modalSummaryRow(c, tk, "Scheduled for deletion", strconv.Itoa(summary.DeleteCount), tk.Error)
 				}
 			})
 
-			if s.execErr != "" {
-				feedback.Alert(c, s.execErr, feedback.AlertProps{
-					Type:    feedback.Error,
-					Variant: feedback.Soft,
+			if execErr != "" {
+				feedback.Alert(c, execErr, feedback.AlertProps{
+					Type:       feedback.Error,
+					Variant:    feedback.Soft,
+					Selectable: true,
 				})
 			}
 		})
 	})
 
 	if confirmed {
-		if s.execFinished {
+		if execFinished {
 			s.mu.Lock()
 			s.modalOpen = false
 			s.execFinished = false
@@ -136,10 +240,17 @@ func (s *Screen) confirmModal(c *mui.Context, tk *lobetheme.Tokens) {
 			return
 		}
 
-		if !s.isExecuting {
+		if !executing {
 			s.runConsolidation()
 		}
 	}
+}
+
+func modalSummaryRow(c *mui.Context, tk *lobetheme.Tokens, label, value string, valueColor mui.Color) {
+	mui.Row(c).Gap(12).AlignItems(mui.Center).Children(func() {
+		mui.Text(c, label).FontSize(12).TextColor(tk.TextSecondary).Grow(1)
+		mui.Text(c, value).FontSize(12).FontWeight(600).TextColor(valueColor).FontFeatures("tnum")
+	})
 }
 
 func (s *Screen) runConsolidation() {

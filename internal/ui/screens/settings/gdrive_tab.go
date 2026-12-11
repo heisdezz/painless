@@ -1,16 +1,25 @@
 package settings
 
 import (
+	"time"
+
 	mui "github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
 	"github.com/lobehub/lobe-mygo/pkg/field"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
+	lobemotion "github.com/lobehub/lobe-mygo/pkg/motion"
 	lobetheme "github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"painless/internal/domain"
 )
+
+var gdriveBannerFade = mui.ElementTransition{
+	Duration: 160 * time.Millisecond,
+	Ease:     lobemotion.EaseOut,
+	Enter:    &mui.Motion{Y: 4},
+}
 
 // syncGdrive marks the credentials dirty whenever the drafts drift from
 // the controller's saved values. Drafts are never overwritten here so
@@ -35,7 +44,7 @@ func (s *Screen) gdriveTab(c *mui.Context) {
 	tk := lobetheme.TokensOf(c)
 	s.syncGdrive()
 
-	mui.Column(c).Fill().Gap(12).Children(func() {
+	scrollableTab(c, "tab-gdrive", func() {
 		card(c, "Service account", func() {
 			mui.Text(c, "Credentials JSON").FontSize(tk.FontSizeSM - 1).FontWeight(600).
 				LetterSpacing(0.5).TextColor(tk.TextTertiary)
@@ -52,7 +61,8 @@ func (s *Screen) gdriveTab(c *mui.Context) {
 			})
 
 			if s.dirtyCredentials {
-				mui.Row(c).Shrink(0).Gap(8).AlignItems(mui.Center).Children(func() {
+				mui.Row(c.Key("gdrive-dirty")).Shrink(0).Gap(8).AlignItems(mui.Center).
+					Transition(gdriveBannerFade).Children(func() {
 					display.Tag(c, "Unsaved changes", display.TagProps{
 						Color: display.TagWarning,
 						Size:  lobetheme.Small,
@@ -103,10 +113,10 @@ func (s *Screen) connectionStatus(c *mui.Context) {
 	if s.testFailed {
 		color = display.TagError
 	}
-	display.Tag(c, s.testMessage, display.TagProps{
+	display.Tag(c.Key("gdrive-conn-status"), s.testMessage, display.TagProps{
 		Color: color,
 		Size:  lobetheme.Small,
-	})
+	}).Transition(gdriveBannerFade)
 }
 
 // runConnectionTest validates the credentials off the UI thread.

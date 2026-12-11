@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -281,8 +280,7 @@ func dbSnapshotter(db *storage.DB) func(ctx context.Context) (string, func(), er
 			_ = os.Remove(path)
 			return "", nil, err
 		}
-		query := fmt.Sprintf("VACUUM INTO '%s';", strings.ReplaceAll(filepath.ToSlash(path), "'", "''"))
-		if _, err := db.Raw().ExecContext(ctx, query); err != nil {
+		if err := storage.Snapshot(ctx, db.Raw(), path); err != nil {
 			_ = os.Remove(path)
 			return "", nil, err
 		}

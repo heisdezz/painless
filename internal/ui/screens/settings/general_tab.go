@@ -9,21 +9,23 @@ import (
 // generalTab shows system-wide display toggles.
 func (s *Screen) generalTab(c *mui.Context) {
 	tk := lobetheme.TokensOf(c)
-	mui.Column(c).Fill().Gap(16).Padding(12).Children(func() {
+	scrollableTab(c, "tab-general", func() {
 		card(c, "General", func() {
 			mui.Column(c).Gap(12).Children(func() {
 				mui.Row(c).Shrink(0).Gap(12).AlignItems(mui.Center).Children(func() {
-					mui.Column(c).Grow(1).Gap(2).Children(func() {
-						mui.Text(c, "Display thumbnails").FontSize(13)
+					mui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(2).Children(func() {
+						mui.Text(c, "Display thumbnails").FontSize(13).FontWeight(500)
 						mui.Text(c, "Catalog, dashboard and album cards show preview images.").
 							FontSize(12).TextColor(tk.TextSecondary)
 					})
 					choice.Switch(c, &s.thumbsOn, choice.SwitchProps{Size: lobetheme.Small})
 				})
 
+				mui.Box(c).Height(1).FillWidth().Background(tk.BorderSecondary)
+
 				mui.Row(c).Shrink(0).Gap(12).AlignItems(mui.Center).Children(func() {
-					mui.Column(c).Grow(1).Gap(2).Children(func() {
-						mui.Text(c, "Autoplay videos").FontSize(13)
+					mui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(2).Children(func() {
+						mui.Text(c, "Autoplay videos").FontSize(13).FontWeight(500)
 						mui.Text(c, "Videos start playing when opened in the viewer.").
 							FontSize(12).TextColor(tk.TextSecondary)
 					})

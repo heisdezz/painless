@@ -4,8 +4,10 @@ package shell
 
 import (
 	"context"
+	"time"
 
 	mui "github.com/egoist/mygo/ui"
+	lobemotion "github.com/lobehub/lobe-mygo/pkg/motion"
 
 	"painless/internal/domain"
 	"painless/internal/logging"
@@ -164,12 +166,18 @@ func (s *Shell) SetSettings(screen *settings.Screen) {
 // Settings returns the settings screen, for tests and further wiring.
 func (s *Shell) Settings() *settings.Screen { return s.settings }
 
+var shellThemeTransition = mui.ElementTransition{
+	Duration: 180 * time.Millisecond,
+	Ease:     lobemotion.SoftEase,
+	Colors:   true,
+}
+
 // View builds one frame of the app shell.
 func (s *Shell) View(c *mui.Context) {
 	uitheme.Apply(c)
 	tk := uitheme.Tokens(c)
 
-	page := mui.Column(c).Fill()
+	page := mui.Column(c).Fill().TextColor(tk.Text).Transition(shellThemeTransition)
 	if !c.Vibrancy() {
 		page.Background(tk.BgLayout)
 	}

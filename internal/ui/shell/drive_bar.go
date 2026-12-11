@@ -1,11 +1,29 @@
 package shell
 
 import (
+	"time"
+
 	mui "github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/field"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
+	lobemotion "github.com/lobehub/lobe-mygo/pkg/motion"
 	lobetheme "github.com/lobehub/lobe-mygo/pkg/theme"
+
+	uitheme "painless/internal/ui/theme"
+)
+
+var (
+	topBarTransition = mui.ElementTransition{
+		Duration: 180 * time.Millisecond,
+		Ease:     lobemotion.SoftEase,
+		Colors:   true,
+	}
+	driveTransition = mui.ElementTransition{
+		Duration: 160 * time.Millisecond,
+		Ease:     lobemotion.SoftEase,
+		Enter:    &mui.Motion{Opacity: 0},
+	}
 )
 
 func (s *Shell) topBar(c *mui.Context, tk *lobetheme.Tokens) {
@@ -15,11 +33,18 @@ func (s *Shell) topBar(c *mui.Context, tk *lobetheme.Tokens) {
 	// insets are kept so a platform that still reports a system band
 	// leaves the view clear of it.
 	bar := c.TitleBar()
-	mui.Row(c).Height(max(titleBarHeight, bar.Height)).Shrink(0).
-		Padding(0, bar.Right+16, 0, bar.Left+16).Gap(12).AlignItems(mui.Center).
-		DragWindow().Children(func() {
-		mui.Icon(c, lucide.HardDrive()).FontSize(20).TextColor(tk.Primary)
-		mui.Text(c, "painless").FontSize(18).FontWeight(600)
+	row := mui.Row(c).Height(max(titleBarHeight, bar.Height)).Shrink(0).
+		Padding(0, bar.Right+16, 0, bar.Left+16).Gap(10).AlignItems(mui.Center).
+		BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).
+		Transition(topBarTransition).DragWindow()
+	if !c.Vibrancy() {
+		row.Background(tk.BgLayout)
+	}
+	row.Children(func() {
+		mui.Row(c).Gap(8).AlignItems(mui.Center).Children(func() {
+			mui.Icon(c, lucide.HardDrive()).FontSize(18).TextColor(tk.Primary)
+			mui.Text(c, "painless").FontSize(16).FontWeight(600).TextColor(tk.Text)
+		})
 		mui.Box(c).Grow(1)
 		mui.Text(c, "Active drive").FontSize(12).TextColor(tk.TextSecondary)
 		s.driveSelect(c, tk)
@@ -30,7 +55,10 @@ func (s *Shell) topBar(c *mui.Context, tk *lobetheme.Tokens) {
 		if refresh.Clicked() && s.refresh != nil {
 			s.refresh()
 		}
-		s.windowControls(c)
+		if s.win != nil {
+			mui.Box(c).Width(1).Height(16).Background(tk.BorderSecondary).Margin(0, 2)
+			s.windowControls(c)
+		}
 	})
 }
 
@@ -77,7 +105,12 @@ func (s *Shell) windowControls(c *mui.Context) {
 func (s *Shell) driveSelect(c *mui.Context, tk *lobetheme.Tokens) {
 	drives := s.store.State.Drives()
 	if len(drives) == 0 {
-		mui.Text(c, "No drive connected").FontSize(13).TextColor(tk.TextPlaceholder)
+		mui.Row(c).Key("drive-empty").Height(24).Padding(0, 10).Gap(6).AlignItems(mui.Center).
+			Radius(tk.BorderRadiusSM).Background(tk.FillTertiary).Border(1, tk.BorderSecondary).
+			Transition(driveTransition).Children(func() {
+			mui.Box(c).Size(6, 6).Radius(3).Background(tk.TextQuaternary)
+			mui.Text(c, "No drive connected").FontSize(12).TextColor(tk.TextSecondary).SingleLine()
+		})
 		return
 	}
 
@@ -86,21 +119,27 @@ func (s *Shell) driveSelect(c *mui.Context, tk *lobetheme.Tokens) {
 		options = append(options, field.SelectOption{
 			Value:    drive.ID,
 			Label:    drive.Name,
+			Icon:     lucide.HardDrive(),
 			Disabled: drive.IsSystemBoot(),
 		})
 	}
 	selected := s.store.State.ActiveDriveID()
-	field.Select(c, &selected, field.SelectProps{
-		Options:     options,
-		Placeholder: "Choose a drive",
-		Size:        lobetheme.Small,
+	mui.Row(c).Key("drive-picker").AlignItems(mui.Center).Gap(6).
+		Transition(driveTransition).Children(func() {
+		if drive, ok := s.store.State.ActiveDrive(); ok {
+			dotColor := tk.Success
+			if drive.UsedPercentage >= 85 {
+				dotColor = uitheme.UsageColor(drive.UsedPercentage, tk)
+			}
+			mui.Box(c).Size(6, 6).Radius(3).Background(dotColor)
+		}
+		field.Select(c, &selected, field.SelectProps{
+			Options:     options,
+			Placeholder: "Choose a drive",
+			Size:        lobetheme.Small,
+		}).MinWidth(160)
 	})
 	if selected != s.store.State.ActiveDriveID() {
 		s.store.SetActiveDrive(selected)
 	}
 }
-
-// SetRefreshHandler installs the action run by the refresh button. A drive
-// service can use this to rescan; otherwise the button just reports that
-// it looked for drives.
-func (s *Shell) SetRefreshHandler(fn func()) { s.refresh = fn }

@@ -6,6 +6,8 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -14,6 +16,8 @@ import (
 	mui "github.com/egoist/mygo/ui"
 
 	"painless/internal/domain"
+	"painless/internal/ui/components/mediafilter"
+	uitheme "painless/internal/ui/theme"
 )
 
 type fakeSource struct {
@@ -146,7 +150,7 @@ func TestCatalogFilterAndDebouncedSearch(t *testing.T) {
 
 	tt.Key(mui.Cmd, mui.KeyF)
 	tt.Type("dog")
-	time.Sleep(debounceDelay + 60*time.Millisecond)
+	time.Sleep(mediafilter.DebounceDelay + 60*time.Millisecond)
 	waitUntil(t, tt, func() bool {
 		return source.last.Search == "dog" && !tt.HasText("cat.jpg")
 	})
@@ -321,14 +325,14 @@ func TestCatalogLoadsThumbnails(t *testing.T) {
 	tt := mui.NewTester(screen.View, 1000, 700)
 	waitLoaded(t, tt, screen)
 	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) && len(screen.bitmaps) == 0 {
+	for time.Now().Before(deadline) && screen.thumbCache.Len() == 0 {
 		time.Sleep(20 * time.Millisecond)
 		tt.Frame()
 	}
 	if thumbs.calls.Load() == 0 {
 		t.Fatal("thumbnail renderer was never called")
 	}
-	if len(screen.bitmaps) == 0 {
+	if screen.thumbCache.Len() == 0 {
 		t.Fatal("no thumbnail bitmap was decoded")
 	}
 }
@@ -427,7 +431,7 @@ func TestCatalogBitmapForDisabledStopsFetching(t *testing.T) {
 	item := testItems()[0]
 
 	// While the setting is off, no bitmap is served and no worker is scheduled.
-	if bitmap := screen.bitmapFor(item); bitmap != nil {
+	if bitmap := screen.thumbCache.Bitmap(item); bitmap != nil {
 		t.Fatal("disabled setting served a bitmap")
 	}
 	time.Sleep(30 * time.Millisecond)
@@ -437,17 +441,17 @@ func TestCatalogBitmapForDisabledStopsFetching(t *testing.T) {
 
 	// Enabling fetches and caches the decoded bitmap.
 	enabled = true
-	if bitmap := screen.bitmapFor(item); bitmap != nil {
-		t.Fatal("first bitmapFor should be async, not synchronous")
+	if bitmap := screen.thumbCache.Bitmap(item); bitmap != nil {
+		t.Fatal("first Bitmap should be async, not synchronous")
 	}
 	bitmapWait(t, func() bool {
-		screen.bitmapFor(item) // View pumps this every frame in production.
-		return screen.bitmaps[item.FileHash] != nil
+		screen.thumbCache.Bitmap(item) // View pumps this every frame in production.
+		return screen.thumbCache.Has(item.FileHash)
 	})
 
 	// Disabling again hides the cached bitmap without new fetches.
 	enabled = false
-	if bitmap := screen.bitmapFor(item); bitmap != nil {
+	if bitmap := screen.thumbCache.Bitmap(item); bitmap != nil {
 		t.Fatal("disabled setting served a cached bitmap")
 	}
 	if calls := thumbs.calls.Load(); calls != 1 {
@@ -456,7 +460,7 @@ func TestCatalogBitmapForDisabledStopsFetching(t *testing.T) {
 
 	// Re-enabling serves the cached bitmap instantly.
 	enabled = true
-	if bitmap := screen.bitmapFor(item); bitmap == nil {
+	if bitmap := screen.thumbCache.Bitmap(item); bitmap == nil {
 		t.Fatal("re-enabled setting lost the cached bitmap")
 	}
 	if calls := thumbs.calls.Load(); calls != 1 {
@@ -469,14 +473,91 @@ func TestCatalogBitmapForNilPredicateFetches(t *testing.T) {
 	screen := New(Options{Thumbs: thumbs})
 	item := testItems()[0]
 
-	if bitmap := screen.bitmapFor(item); bitmap != nil {
-		t.Fatal("first bitmapFor should be async, not synchronous")
+	if bitmap := screen.thumbCache.Bitmap(item); bitmap != nil {
+		t.Fatal("first Bitmap should be async, not synchronous")
 	}
 	bitmapWait(t, func() bool {
-		screen.bitmapFor(item) // View pumps this every frame in production.
-		return screen.bitmaps[item.FileHash] != nil
+		screen.thumbCache.Bitmap(item) // View pumps this every frame in production.
+		return screen.thumbCache.Has(item.FileHash)
 	})
 	if calls := thumbs.calls.Load(); calls != 1 {
 		t.Fatalf("nil predicate blocked fetching: %d calls", calls)
+	}
+}
+
+func TestCatalogHoverAndActionBarTransitionSettle(t *testing.T) {
+	screen, _, _, _ := newTestScreen()
+	tt := mui.NewTester(screen.View, 1000, 700)
+	waitLoaded(t, tt, screen)
+
+	tt.Advance(800 * time.Millisecond)
+	tt.Frame()
+	if tt.FramePending() {
+		t.Fatal("expected initial catalog reveal to settle")
+	}
+
+	rect, ok := tt.Find("card cat.jpg")
+	if !ok {
+		t.Fatal("card cat.jpg not found")
+	}
+	tt.Move(rect.X+rect.W/2, rect.Y+rect.H/2)
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	if tt.FramePending() {
+		t.Fatal("expected catalog card hover animation to settle")
+	}
+
+	// Select via context menu so action bar enters smoothly and stays clickable.
+	tt.RightClickAt(rect.X+rect.W/2, rect.Y+rect.H/2)
+	if err := tt.Click("Select"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	if tt.FramePending() {
+		t.Fatal("expected catalog action bar entrance to settle")
+	}
+	if !tt.HasText("1 selected") {
+		t.Fatalf("missing selection count; texts = %q", tt.Texts())
+	}
+}
+
+func TestCatalogCaptureScreenshots(t *testing.T) {
+	dir := os.Getenv("PAINLESS_SCREENSHOT_DIR")
+	if dir == "" {
+		t.Skip("PAINLESS_SCREENSHOT_DIR not set")
+	}
+	screen, _, _, _ := newTestScreen()
+	tt := mui.NewTesterWith(func(c *mui.Context) {
+		uitheme.Apply(c)
+		tk := uitheme.Tokens(c)
+		mui.Column(c).Fill().Padding(24, 0, 0).Background(tk.BgLayout).Children(func() {
+			screen.View(c)
+		})
+	}, 1200, 800, mui.TesterOptions{Dark: true})
+	waitLoaded(t, tt, screen)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && screen.thumbCache.Len() < 3 {
+		time.Sleep(15 * time.Millisecond)
+		tt.Frame()
+	}
+	tt.Advance(900 * time.Millisecond)
+	tt.Frame()
+
+	rect, ok := tt.Find("card cat.jpg")
+	if ok {
+		tt.RightClickAt(rect.X+rect.W/2, rect.Y+rect.H/2)
+		_ = tt.Click("Select")
+		tt.Advance(250 * time.Millisecond)
+		tt.Frame()
+	}
+
+	f, err := os.Create(filepath.Join(dir, "catalog_dark_selected.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := png.Encode(f, tt.Image()); err != nil {
+		t.Fatal(err)
 	}
 }

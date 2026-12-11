@@ -143,18 +143,6 @@ func (e *StagingEngine) Unstage(mediaID int64) {
 	delete(e.operations, mediaID)
 }
 
-// GetOperation returns the staged operation for a media ID if staged.
-func (e *StagingEngine) GetOperation(mediaID int64) (*domain.StagedOperation, bool) {
-	e.mu.RLock()
-	defer e.mu.RUnlock()
-	op, found := e.operations[mediaID]
-	if !found {
-		return nil, false
-	}
-	cp := *op
-	return &cp, true
-}
-
 // ListOperations returns all currently staged operations.
 func (e *StagingEngine) ListOperations() []domain.StagedOperation {
 	e.mu.RLock()

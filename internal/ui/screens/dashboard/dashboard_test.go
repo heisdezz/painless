@@ -5,6 +5,8 @@ import (
 	"context"
 	"image"
 	"image/png"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -13,6 +15,7 @@ import (
 	mui "github.com/egoist/mygo/ui"
 
 	"painless/internal/domain"
+	uitheme "painless/internal/ui/theme"
 )
 
 type mockDriveSource struct {
@@ -461,21 +464,108 @@ func TestDashboardThumbnailsDisabled(t *testing.T) {
 	if calls := thumbs.calls.Load(); calls != 0 {
 		t.Fatalf("disabled setting scheduled %d fetches, want 0", calls)
 	}
-	if len(screen.bitmaps) != 0 {
+	if screen.thumbCache.Len() != 0 {
 		t.Fatal("disabled setting decoded bitmaps")
 	}
 
 	// Enabling the setting resumes fetching and decoding.
 	enabled = true
 	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) && len(screen.bitmaps) == 0 {
+	for time.Now().Before(deadline) && screen.thumbCache.Len() == 0 {
 		time.Sleep(20 * time.Millisecond)
 		tt.Frame()
 	}
 	if thumbs.calls.Load() == 0 {
 		t.Fatal("enabled setting never fetched")
 	}
-	if len(screen.bitmaps) == 0 {
+	if screen.thumbCache.Len() == 0 {
 		t.Fatal("enabled setting decoded no bitmaps")
+	}
+}
+
+func TestDashboard_AnimationsAndHoverSettle(t *testing.T) {
+	drive := testDrive()
+	src := &mockDashboardSource{
+		stats:  testStats(),
+		media:  testMedia(),
+		albums: testAlbums(),
+	}
+	screen := New(Options{
+		ActiveDrive: &drive,
+		Source:      src,
+		Actions:     &recordedActions{},
+	})
+
+	tt := mui.NewTester(screen.View, 1200, 800)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && !tt.HasText("Summer 2026") {
+		time.Sleep(10 * time.Millisecond)
+		tt.Frame()
+	}
+
+	// Let staggered reveal + mount fades settle.
+	tt.Advance(700 * time.Millisecond)
+	tt.Frame()
+	if tt.FramePending() {
+		t.Fatal("expected dashboard mount animations to settle")
+	}
+
+	// Hovering over a recent album card triggers hover lift and settles cleanly.
+	rect, ok := tt.Find("Summer 2026")
+	if !ok {
+		t.Fatal("expected Summer 2026 card bounds")
+	}
+	tt.Move(rect.X+rect.W/2, rect.Y+rect.H/2)
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	if tt.FramePending() {
+		t.Fatal("expected dashboard card hover animation to settle")
+	}
+}
+
+func TestDashboard_CaptureScreenshots(t *testing.T) {
+	dir := os.Getenv("PAINLESS_SCREENSHOT_DIR")
+	if dir == "" {
+		t.Skip("PAINLESS_SCREENSHOT_DIR not set")
+	}
+	drive := testDrive()
+	drive.FreeBytes = 320 * 1024 * 1024 * 1024
+	drive.UsedPercentage = 68
+	stats := testStats()
+	stats.UsedPercent = 68
+	src := &mockDashboardSource{
+		stats:  stats,
+		media:  testMedia(),
+		albums: testAlbums(),
+	}
+	screen := New(Options{
+		ActiveDrive: &drive,
+		Source:      src,
+		Thumbs:      &pngThumbnailer{},
+		Actions:     &recordedActions{},
+	})
+
+	tt := mui.NewTesterWith(func(c *mui.Context) {
+		uitheme.Apply(c)
+		tk := uitheme.Tokens(c)
+		mui.Column(c).Fill().Background(tk.BgLayout).Children(func() {
+			screen.View(c)
+		})
+	}, 1200, 800, mui.TesterOptions{Dark: true})
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && (!tt.HasText("Summer 2026") || screen.thumbCache.Len() == 0) {
+		time.Sleep(15 * time.Millisecond)
+		tt.Frame()
+	}
+	tt.Advance(900 * time.Millisecond)
+	tt.Frame()
+
+	f, err := os.Create(filepath.Join(dir, "dashboard_dark.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := png.Encode(f, tt.Image()); err != nil {
+		t.Fatal(err)
 	}
 }
