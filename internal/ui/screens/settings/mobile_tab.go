@@ -54,20 +54,22 @@ func (s *Screen) mobileTab(c *mui.Context) {
 	}
 	tk := lobetheme.TokensOf(c)
 
-	mui.Column(c).Fill().Gap(12).Children(func() {
+	scrollableTab(c, "tab-mobile", func() {
 		card(c, "Server", func() {
 			mui.Row(c).Shrink(0).Gap(12).AlignItems(mui.Center).Children(func() {
-				mui.Column(c).Grow(1).Gap(2).Children(func() {
-					mui.Text(c, "Enable mobile sync").FontSize(13)
+				mui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(2).Children(func() {
+					mui.Text(c, "Enable mobile sync").FontSize(13).FontWeight(500)
 					mui.Text(c, "Serves the library over LAN for the companion app.").
 						FontSize(12).TextColor(tk.TextSecondary)
 				})
-				choice.Switch(c, &s.serverOn, choice.SwitchProps{})
+				choice.Switch(c, &s.serverOn, choice.SwitchProps{Size: lobetheme.Small})
 			})
 
+			mui.Box(c).Height(1).FillWidth().Background(tk.BorderSecondary)
+
 			mui.Row(c).Shrink(0).Gap(12).AlignItems(mui.Center).Children(func() {
-				mui.Column(c).Grow(1).Gap(2).Children(func() {
-					mui.Text(c, "Listen port").FontSize(13)
+				mui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(2).Children(func() {
+					mui.Text(c, "Listen port").FontSize(13).FontWeight(500)
 					mui.Text(c, "Applies immediately; connected devices must reconnect.").
 						FontSize(12).TextColor(tk.TextSecondary)
 				})

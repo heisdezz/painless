@@ -2,8 +2,8 @@ package viewer
 
 import (
 	"fmt"
-	"path/filepath"
 	"strings"
+	"time"
 
 	mui "github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/action"
@@ -12,10 +12,19 @@ import (
 	lobetheme "github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"painless/internal/domain"
+	"painless/internal/format"
 )
 
 // infoRailWidth is the fixed width of the inspector rail next to the stage.
 const infoRailWidth = 300
+
+var infoRailTransition = mui.ElementTransition{
+	Duration: 220 * time.Millisecond,
+	Ease:     viewerEase,
+	Width:    true,
+	Enter:    &mui.Motion{X: infoRailWidth, Collapse: true, Opacity: 0},
+	Exit:     &mui.Motion{X: infoRailWidth, Collapse: true, Opacity: 0},
+}
 
 func (s *Screen) infoRail(c *mui.Context, tk *lobetheme.Tokens, item domain.MediaItem) {
 	meta := item.ParsedMetadata
@@ -23,24 +32,32 @@ func (s *Screen) infoRail(c *mui.Context, tk *lobetheme.Tokens, item domain.Medi
 		meta, _ = item.ParseMetadata()
 	}
 
-	mui.Column(c).Width(infoRailWidth).Shrink(0).AlignSelf(mui.Stretch).
-		Background(tk.BgBase).Border(1, tk.BorderSecondary).Children(func() {
+	mui.Column(c).Key("viewer-info-rail").Width(infoRailWidth).Shrink(0).AlignSelf(mui.Stretch).
+		Background(tk.BgContainer).BorderWidth(0, 0, 0, 1).BorderColor(tk.BorderSecondary).
+		ZIndex(1).Transition(infoRailTransition).Children(func() {
 		mui.Scroll(c).Fill().Children(func() {
 			// A fixed inner width keeps long values wrapping inside the rail
 			// instead of running against its edges.
-			mui.Column(c).Width(infoRailWidth-2).Padding(16, 16, 24).Children(func() {
-				mui.Row(c).AlignItems(mui.Center).Gap(8).Padding(0, 0, 14).Children(func() {
+			mui.Column(c).Width(infoRailWidth-1).Padding(14, 16, 20).Children(func() {
+				mui.Row(c).AlignItems(mui.Center).Gap(8).Padding(0, 0, 12).Children(func() {
 					display.Tag(c, formatTag(item), display.TagProps{
 						Size:  lobetheme.Small,
 						Color: display.TagBlue,
 					})
-					mui.Text(c, formatBytes(uint64(item.FileSize))).
-						FontSize(12).TextColor(tk.TextTertiary).SingleLine().MinWidth(0)
+					mui.Text(c, format.Bytes(uint64(item.FileSize))).
+						FontSize(12).FontWeight(500).TextColor(tk.TextSecondary).
+						FontFeatures("tnum").SingleLine().MinWidth(0)
+					mui.Box(c).Grow(1)
+					if meta != nil && meta.Width > 0 && meta.Height > 0 {
+						mui.Text(c, fmt.Sprintf("%d×%d", meta.Width, meta.Height)).
+							FontSize(11).TextColor(tk.TextTertiary).FontFeatures("tnum").
+							Shrink(0).SingleLine()
+					}
 				})
 
 				railSection(c, tk, "FILE ATTRIBUTES", true, func() {
-					kvBlock(c, tk, "Filename", filepath.Base(item.CurrentRelativePath), false)
-					kvRow(c, tk, "File Size", formatBytes(uint64(item.FileSize)))
+					kvBlock(c, tk, "Filename", format.BaseName(item.CurrentRelativePath), false)
+					kvRow(c, tk, "File Size", format.Bytes(uint64(item.FileSize)))
 					kvRow(c, tk, "MIME Type", item.MimeType)
 					if !item.CreatedAt.IsZero() {
 						kvRow(c, tk, "Discovered", item.CreatedAt.Format("2006-01-02 15:04"))
@@ -64,7 +81,7 @@ func (s *Screen) infoRail(c *mui.Context, tk *lobetheme.Tokens, item domain.Medi
 						kvRow(c, tk, "Resolution", "Unknown")
 					}
 					if item.DurationSeconds != nil && *item.DurationSeconds > 0 {
-						kvRow(c, tk, "Duration", formatSeconds(float64(*item.DurationSeconds)))
+						kvRow(c, tk, "Duration", format.DurationMMSS(float64(*item.DurationSeconds)))
 					}
 					if meta != nil && meta.VideoCodec != "" {
 						kvRow(c, tk, "Video Codec", meta.VideoCodec)
@@ -95,8 +112,8 @@ func railSection(c *mui.Context, tk *lobetheme.Tokens, title string, divider boo
 	if divider {
 		layout.Divider(c, layout.DividerProps{})
 	}
-	mui.Column(c).Gap(8).Padding(14, 0).Children(func() {
-		mui.Text(c, title).FontSize(10).FontWeight(800).TextColor(tk.TextTertiary).LetterSpacing(1)
+	mui.Column(c).Gap(7).Padding(12, 0).Children(func() {
+		mui.Text(c, title).FontSize(10).FontWeight(700).TextColor(tk.TextTertiary).LetterSpacing(0.8)
 		body()
 	})
 }
@@ -107,8 +124,8 @@ func kvRow(c *mui.Context, tk *lobetheme.Tokens, key, val string) {
 		val = "—"
 	}
 	mui.Row(c).AlignItems(mui.Center).Gap(12).Children(func() {
-		mui.Text(c, key).FontSize(11).TextColor(tk.TextTertiary).Shrink(0)
-		mui.Text(c, val).FontSize(12).TextColor(tk.Text).Grow(1).MinWidth(0).
+		mui.Text(c, key).FontSize(11).TextColor(tk.TextSecondary).Shrink(0)
+		mui.Text(c, val).FontSize(12).TextColor(tk.Text).FontFeatures("tnum").Grow(1).MinWidth(0).
 			SingleLine().TextAlign(mui.End)
 	})
 }
@@ -120,7 +137,7 @@ func kvBlock(c *mui.Context, tk *lobetheme.Tokens, key, val string, allowCopy bo
 		return
 	}
 	mui.Column(c).Gap(2).Children(func() {
-		mui.Text(c, key).FontSize(11).TextColor(tk.TextTertiary).SingleLine()
+		mui.Text(c, key).FontSize(11).TextColor(tk.TextSecondary).SingleLine()
 		mui.Row(c).AlignItems(mui.Start).Gap(6).Children(func() {
 			mui.Text(c, val).FontSize(12).TextColor(tk.Text).Grow(1).MinWidth(0).Wrap()
 			if allowCopy {
@@ -132,10 +149,7 @@ func kvBlock(c *mui.Context, tk *lobetheme.Tokens, key, val string, allowCopy bo
 
 // formatTag renders the container format (MP4, JPEG...) from the MIME type.
 func formatTag(item domain.MediaItem) string {
-	subtype := item.MimeType
-	if slash := strings.Index(subtype, "/"); slash >= 0 {
-		subtype = subtype[slash+1:]
-	}
+	subtype := format.MimeSubtype(item.MimeType)
 	if subtype == "" {
 		return "File"
 	}
@@ -207,17 +221,4 @@ func calculateGCD(a, b int) int {
 		return 1
 	}
 	return a
-}
-
-func formatBytes(bytes uint64) string {
-	const unit = 1024
-	if bytes < unit {
-		return fmt.Sprintf("%d B", bytes)
-	}
-	div, exp := uint64(unit), 0
-	for n := bytes / unit; n >= unit; n /= unit {
-		div *= unit
-		exp++
-	}
-	return fmt.Sprintf("%.1f %cB", float64(bytes)/float64(div), "KMGTPE"[exp])
 }

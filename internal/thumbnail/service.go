@@ -82,9 +82,6 @@ func (s *Service) Close() {
 // while a video plays.
 func (s *Service) Throttler() *Throttler { return s.throttle }
 
-// CacheRoot is the on-disk thumbnail directory for the drive.
-func (s *Service) CacheRoot() string { return s.disk.root }
-
 // Get returns WebP bytes for item, generating and caching them if needed.
 func (s *Service) Get(ctx context.Context, item domain.MediaItem) ([]byte, error) {
 	if s.opts.Store != nil && !s.opts.Store.ThumbnailsEnabled() {

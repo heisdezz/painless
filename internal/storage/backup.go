@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,6 +22,13 @@ type BackupInfo struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
+// Snapshot writes an online atomic SQLite copy via VACUUM INTO destPath.
+func Snapshot(ctx context.Context, db *sql.DB, destPath string) error {
+	query := fmt.Sprintf("VACUUM INTO '%s';", strings.ReplaceAll(filepath.ToSlash(destPath), "'", "''"))
+	_, err := db.ExecContext(ctx, query)
+	return err
+}
+
 // CreateBackup executes an online VACUUM INTO snapshot of the database.
 func (d *DB) CreateBackup(ctx context.Context, driveRoot string) (string, error) {
 	if driveRoot == "" {
@@ -36,9 +44,7 @@ func (d *DB) CreateBackup(ctx context.Context, driveRoot string) (string, error)
 	backupFilename := fmt.Sprintf("backup_%s.db", timestamp)
 	backupPath := filepath.Join(backupDir, backupFilename)
 
-	// SQLite 3.27+ supports VACUUM INTO which generates an online atomic snapshot
-	query := fmt.Sprintf("VACUUM INTO '%s';", strings.ReplaceAll(filepath.ToSlash(backupPath), "'", "''"))
-	if _, err := d.db.ExecContext(ctx, query); err != nil {
+	if err := Snapshot(ctx, d.db, backupPath); err != nil {
 		return "", fmt.Errorf("online backup failed: %w", err)
 	}
 

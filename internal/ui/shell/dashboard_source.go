@@ -54,12 +54,10 @@ func (d dashboardSource) GetDashboardStats(ctx context.Context) (dashboard.Stats
 	}
 
 	if d.store != nil {
-		if d.store != nil {
-			if drive, ok := d.store.State.ActiveDrive(); ok {
-				stats.StorageTotal = drive.TotalBytes
-				stats.StorageUsed = drive.TotalBytes - drive.FreeBytes
-				stats.UsedPercent = drive.UsedPercentage
-			}
+		if drive, ok := d.store.State.ActiveDrive(); ok {
+			stats.StorageTotal = drive.TotalBytes
+			stats.StorageUsed = drive.TotalBytes - drive.FreeBytes
+			stats.UsedPercent = drive.UsedPercentage
 		}
 	}
 	return stats, nil

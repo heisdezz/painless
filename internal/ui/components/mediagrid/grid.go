@@ -28,12 +28,12 @@ type Item struct {
 	RevealIndex int
 }
 
-func (item Item) render(c *mui.Context) {
+func (item Item) render(c *mui.Context, width float32) {
 	if item.Key != nil {
 		c.Key(item.Key)
 	}
 	mediacard.Render(c, mediacard.Props{
-		Width:         mediacard.CardWidth,
+		Width:         width,
 		Label:         item.Label,
 		Name:          item.Name,
 		SizeLabel:     item.SizeLabel,
@@ -50,18 +50,31 @@ func (item Item) render(c *mui.Context) {
 }
 
 // Grid builds the virtualized library grid. state carries scroll position and
-// multi-selection; the cell size matches the shared card.
+// multi-selection; tiles stretch to fill each grid cell cleanly.
 func Grid(c *mui.Context, state *mui.GridState, items []Item) mui.Element {
 	return mui.GridView(c, state, len(items), mediacard.CardWidth, mediacard.CardHeight, func(i int) {
-		items[i].render(c)
+		items[i].render(c, 0)
 	})
 }
 
-// Strip builds the wrapped, fixed-size row used by the dashboard.
+// StripGap is the spacing between tiles in wrapped card strips and matching skeletons.
+const StripGap float32 = 12
+
+// Strip builds the wrapped, fixed-size row used by the dashboard and album detail views.
 func Strip(c *mui.Context, items []Item) {
-	mui.Row(c).Wrap().Gap(8).Children(func() {
+	mui.Row(c).Wrap().Gap(StripGap).Children(func() {
 		for _, item := range items {
-			item.render(c)
+			item.render(c, mediacard.CardWidth)
+		}
+	})
+}
+
+// SkeletonStrip renders count card-shaped skeleton tiles with the same wrapping
+// and spacing as Strip.
+func SkeletonStrip(c *mui.Context, count int) {
+	mui.Row(c).Wrap().Gap(StripGap).Children(func() {
+		for i := 0; i < count; i++ {
+			mediacard.SkeletonTile(c)
 		}
 	})
 }

@@ -6,6 +6,7 @@ import (
 	"context"
 	"path/filepath"
 	"sync"
+	"time"
 
 	mui "github.com/egoist/mygo/ui"
 	lobetheme "github.com/lobehub/lobe-mygo/pkg/theme"
@@ -14,6 +15,7 @@ import (
 	"painless/internal/fileops"
 	"painless/internal/scanner"
 	"painless/internal/state"
+	"painless/internal/ui/components/mediacard"
 	uitheme "painless/internal/ui/theme"
 )
 
@@ -118,13 +120,15 @@ type Screen struct {
 	selectedItem  int64
 
 	// Consolidate & execute modal state
-	modalOpen    bool
-	isExecuting  bool
-	execCurrent  int
-	execTotal    int
-	execReport   *fileops.ExecutionReport
-	execErr      string
-	execFinished bool
+	modalOpen           bool
+	isExecuting         bool
+	execCurrent         int
+	execTotal           int
+	execReport          *fileops.ExecutionReport
+	execErr             string
+	execFinished        bool
+	execBannerDismissed bool
+	ignoreExpanded      bool
 
 	mu sync.RWMutex
 }
@@ -166,47 +170,91 @@ func New(opts Options) *Screen {
 	}
 }
 
+const narrowDiscoverBreakpoint float32 = 720
+
 // View builds one frame of the discover & staging screen.
 func (s *Screen) View(c *mui.Context) {
 	uitheme.Apply(c)
 	tk := lobetheme.TokensOf(c)
 
-	container := mui.Column(c).Fill().Padding(20, 24).Gap(16)
+	container := mui.Column(c).Fill().Background(tk.BgLayout)
+	narrowState := mui.Local(container, "discover.narrow", func() bool { return false })
+	narrow := *narrowState
+	if w := container.Bounds().W; w > 0 {
+		if next := w < narrowDiscoverBreakpoint; next != narrow {
+			*narrowState = next
+			narrow = next
+			c.Invalidate()
+		}
+	}
+	revealPtr := mui.Local(container, "discover.reveal", func() *mediacard.Reveal {
+		return mediacard.NewReveal(time.Now(), 28*time.Millisecond, 140*time.Millisecond, 200*time.Millisecond)
+	})
+	reveal := *revealPtr
+
+	if narrow {
+		container.Padding(14, 16).Gap(12)
+	} else {
+		container.Padding(16, 22).Gap(14)
+	}
+
+	s.mu.RLock()
+	executing := s.isExecuting
+	stagedCount := len(s.stagedOps)
+	s.mu.RUnlock()
+
 	container.Children(func() {
 		// 1. Banners, scanner controls and the ignorelist live in a capped
 		// scroll region: at zoom or in small windows they would otherwise
 		// push the staging table and the execute banner out of the viewport.
-		scroll := mui.Scroll(c).Shrink(1).MaxHeightPercent(50).Gap(16)
-		if s.StagedCount() == 0 {
+		scrollGap := float32(12)
+		if stagedCount > 0 {
+			scrollGap = 10
+		}
+		scroll := mui.Scroll(c).Shrink(1).MaxHeightPercent(50).Clip().Gap(scrollGap)
+		if stagedCount == 0 {
 			// With nothing staged there is no staging table; let the scan
-			// section fill the window so no black bar shows below it.
+			// section fill the window so no empty band shows below it.
 			scroll = scroll.Grow(1).MaxHeightPercent(100).Background(tk.BgLayout)
 		}
 		scroll.Children(func() {
-			s.driveBanner(c, tk)
+			s.driveBanner(c, tk, reveal, 0)
 			s.scaffoldBanner(c, tk)
-			s.albumFolderCard(c, tk)
+			s.albumFolderCard(c, tk, reveal, 1, stagedCount > 0)
 
-			// Scanner controls, ignorelist and live telemetry side by side
-			mui.Row(c).Shrink(0).Gap(16).AlignItems(mui.Start).Children(func() {
-				mui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(16).Children(func() {
-					s.scanControls(c, tk)
-					s.ignoreList(c, tk)
+			// Scanner controls, ignorelist and live telemetry: side by side on
+			// standard widths, stacked cleanly on narrow windows.
+			if narrow {
+				mui.Column(c).Shrink(0).Gap(10).Children(func() {
+					s.scanControls(c, tk, reveal, 2)
+					s.scannerStatus(c, tk, reveal, 3)
+					s.ignoreList(c, tk, reveal, 4, stagedCount > 0)
 				})
-				mui.Column(c).Width(280).Shrink(0).Children(func() { s.scannerStatus(c, tk) })
-			})
+			} else {
+				mui.Row(c).Shrink(0).Gap(14).AlignItems(mui.Start).Children(func() {
+					mui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(scrollGap).Children(func() {
+						s.scanControls(c, tk, reveal, 2)
+						s.ignoreList(c, tk, reveal, 3, stagedCount > 0)
+					})
+					mui.Column(c).Width(280).Shrink(0).Children(func() {
+						s.scannerStatus(c, tk, reveal, 4)
+					})
+				})
+			}
 		})
 
-		// 2. Virtual staging review table
-		if s.StagedCount() > 0 {
+		// 2. Virtual staging review table (or executing placeholder while running)
+		if stagedCount > 0 {
 			mui.Column(c).Grow(1).Basis(0).MinHeight(0).Children(func() {
-				if !s.isExecuting {
+				if executing {
+					s.executingTablePlaceholder(c, tk)
+				} else {
 					s.stagingTable(c, tk)
 				}
 			})
 		}
 
-		// 3. Consolidate & execute action banner
+		// 3. Consolidate & execute action banner / completion summary
 		s.executePanel(c, tk)
 
 		// 4. Modal confirmation dialog
@@ -297,8 +345,12 @@ func (s *Screen) QueueDiscovered(items []domain.MediaItem) {
 		}
 		s.stagedOps = s.stager.ListOperations()
 		s.summary = s.stager.Summary()
-		if len(items) > 0 && s.store != nil {
-			s.store.MediaChanged("")
+		if len(items) > 0 {
+			s.execFinished = false
+			s.execBannerDismissed = false
+			if s.store != nil {
+				s.store.MediaChanged("")
+			}
 		}
 	})
 }
@@ -311,6 +363,10 @@ func (s *Screen) StageDeletion(items []domain.MediaItem) {
 		}
 		s.stagedOps = s.stager.ListOperations()
 		s.summary = s.stager.Summary()
+		if len(items) > 0 {
+			s.execFinished = false
+			s.execBannerDismissed = false
+		}
 	})
 }
 
@@ -366,6 +422,8 @@ func (s *Screen) StageItem(item domain.MediaItem, albumName string) {
 	}
 	s.stagedOps = s.stager.ListOperations()
 	s.summary = s.stager.Summary()
+	s.execFinished = false
+	s.execBannerDismissed = false
 }
 
 // ClearStaging clears all staged operations.

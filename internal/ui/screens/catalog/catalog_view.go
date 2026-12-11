@@ -1,6 +1,8 @@
 package catalog
 
 import (
+	"time"
+
 	mui "github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/display"
@@ -14,9 +16,21 @@ import (
 func (s *Screen) gridView(c *mui.Context) {
 	tk := lobetheme.TokensOf(c)
 	if s.loadErr != nil {
-		mui.Column(c).Grow(1).Center().Children(func() {
-			mui.Text(c, "Could not load media: "+s.loadErr.Error()).TextColor(tk.Error)
+		errCol := mui.Column(c.Key("catalog-error")).Grow(1).Center().Padding(24).Gap(12)
+		errCol.Children(func() {
+			display.Empty(c, display.EmptyProps{
+				Icon:        lucide.AlertTriangle(),
+				Title:       "Could not load media",
+				Description: s.loadErr.Error(),
+				Action: func() {
+					if action.Button(c, "Retry", action.ButtonProps{Variant: action.Primary}).Clicked() {
+						s.loadErr = nil
+						s.Reload()
+					}
+				},
+			})
 		})
+		mediacard.ApplyMountFade(c, errCol, 6, 180*time.Millisecond)
 		return
 	}
 	items := s.page.Items
@@ -26,7 +40,8 @@ func (s *Screen) gridView(c *mui.Context) {
 			return
 		}
 		mui.Scroll(c).Grow(1).Basis(0).Children(func() {
-			mui.Column(c).Fill().Center().Padding(24).Children(func() {
+			empty := mui.Column(c.Key("catalog-empty")).Fill().Center().Padding(24)
+			empty.Children(func() {
 				display.Empty(c, display.EmptyProps{
 					Icon:        lucide.FolderSearch(),
 					Title:       "No media found",
@@ -38,9 +53,11 @@ func (s *Screen) gridView(c *mui.Context) {
 					},
 				})
 			})
+			mediacard.ApplyMountFade(c, empty, 6, 180*time.Millisecond)
 		})
 		return
 	}
+	_ = tk
 	cards := make([]mediagrid.Item, 0, len(items))
 	for index, item := range items {
 		card := s.mediaCard(index, item)

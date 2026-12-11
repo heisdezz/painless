@@ -87,7 +87,7 @@ func TestCatalogPaginationResetsOnSearch(t *testing.T) {
 	waitFor(t, tt, func() bool { return source.last.Offset == catalogPageSize })
 
 	// A new committed query restarts at the first page.
-	screen.query = "061"
+	screen.search.Query = "061"
 	waitFor(t, tt, func() bool { return source.last.Search == "061" && source.last.Offset == 0 })
 	if screen.pageNum != 1 {
 		t.Fatalf("page after new search = %d, want 1", screen.pageNum)

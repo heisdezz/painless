@@ -8,6 +8,8 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,6 +19,8 @@ import (
 	mui "github.com/egoist/mygo/ui"
 
 	"painless/internal/domain"
+	"painless/internal/ui/components/mediafilter"
+	uitheme "painless/internal/ui/theme"
 )
 
 type mockAlbumRepo struct {
@@ -303,14 +307,14 @@ func TestAlbumMemberThumbnailsLoad(t *testing.T) {
 
 	tt := mui.NewTester(screen.View, 1000, 700)
 	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) && len(screen.bitmaps) == 0 {
+	for time.Now().Before(deadline) && screen.thumbCache.Len() == 0 {
 		time.Sleep(20 * time.Millisecond)
 		tt.Frame()
 	}
 	if thumbs.calls.Load() == 0 {
 		t.Fatal("thumbnail renderer was never called")
 	}
-	if len(screen.bitmaps) == 0 {
+	if screen.thumbCache.Len() == 0 {
 		t.Fatal("no member thumbnail was decoded")
 	}
 }
@@ -568,21 +572,21 @@ func TestAlbumMemberThumbnailsDisabled(t *testing.T) {
 	if calls := thumbs.calls.Load(); calls != 0 {
 		t.Fatalf("disabled setting scheduled %d fetches, want 0", calls)
 	}
-	if len(screen.bitmaps) != 0 {
+	if screen.thumbCache.Len() != 0 {
 		t.Fatal("disabled setting decoded bitmaps")
 	}
 
 	// Enabling the setting resumes fetching and decoding.
 	enabled = true
 	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) && len(screen.bitmaps) == 0 {
+	for time.Now().Before(deadline) && screen.thumbCache.Len() == 0 {
 		time.Sleep(20 * time.Millisecond)
 		tt.Frame()
 	}
 	if thumbs.calls.Load() == 0 {
 		t.Fatal("enabled setting never fetched")
 	}
-	if len(screen.bitmaps) == 0 {
+	if screen.thumbCache.Len() == 0 {
 		t.Fatal("enabled setting decoded no bitmaps")
 	}
 }
@@ -637,9 +641,9 @@ func TestAlbumDetailFilterSortAndSearch(t *testing.T) {
 	})
 
 	// Debounced search
-	screen.detailQuery = "waves"
+	screen.detailSearch.Query = "waves"
 	tt.Frame()
-	time.Sleep(detailDebounceDelay + 30*time.Millisecond)
+	time.Sleep(mediafilter.DebounceDelay + 30*time.Millisecond)
 	waitUntil(t, tt, func() bool {
 		mediaRepo.mu.Lock()
 		last := mediaRepo.last
@@ -749,5 +753,105 @@ func TestAlbumGalleryFilterBarAndSort(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("No matching albums") || tt.HasText("Create Your First Album") {
 		t.Fatalf("expected filtered empty state, got: %q", tt.Texts())
+	}
+}
+
+func TestAlbumGalleryAndDetailTransitionsSettle(t *testing.T) {
+	repo := newMockAlbumRepo()
+	albumID := int64(1)
+	media := &mockMediaRepo{items: []domain.MediaItem{
+		{ID: 101, AlbumID: &albumID, CurrentRelativePath: "photos/beach.jpg", FileSize: 2048, MimeType: "image/jpeg"},
+	}}
+	screen := New(Options{Albums: repo, Media: media})
+
+	tt := mui.NewTester(screen.View, 1100, 750)
+	waitSummaries(t, tt, screen)
+
+	tt.Advance(800 * time.Millisecond)
+	tt.Frame()
+	if tt.FramePending() {
+		t.Fatal("expected gallery reveal to settle")
+	}
+
+	rect, ok := tt.Find("Summer 2026")
+	if !ok {
+		t.Fatal("Summer 2026 card not found")
+	}
+	tt.Move(rect.X+rect.W/2, rect.Y+rect.H/2)
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	if tt.FramePending() {
+		t.Fatal("expected album card hover to settle")
+	}
+
+	if err := tt.Click("Summer 2026"); err != nil {
+		t.Fatal(err)
+	}
+	waitMembers(t, tt, screen, "beach.jpg")
+	tt.Advance(800 * time.Millisecond)
+	tt.Frame()
+	if tt.FramePending() {
+		t.Fatal("expected detail view transition and member reveal to settle")
+	}
+
+	if err := tt.Click("Back to Albums"); err != nil {
+		t.Fatal(err)
+	}
+	waitSummaries(t, tt, screen)
+	tt.Advance(800 * time.Millisecond)
+	tt.Frame()
+	if tt.FramePending() {
+		t.Fatal("expected return to gallery transition to settle")
+	}
+}
+
+func TestAlbumsCaptureScreenshots(t *testing.T) {
+	dir := os.Getenv("PAINLESS_SCREENSHOT_DIR")
+	if dir == "" {
+		t.Skip("PAINLESS_SCREENSHOT_DIR not set")
+	}
+	repo := newMockAlbumRepo()
+	albumID := int64(1)
+	media := &mockMediaRepo{items: []domain.MediaItem{
+		{ID: 101, AlbumID: &albumID, CurrentRelativePath: "photos/beach.jpg", FileSize: 2048, MimeType: "image/jpeg"},
+		{ID: 102, AlbumID: &albumID, CurrentRelativePath: "photos/sunset.png", FileSize: 4096, MimeType: "image/png"},
+	}}
+	screen := New(Options{Albums: repo, Media: media, Thumbs: &stubThumbs{}})
+
+	tt := mui.NewTesterWith(func(c *mui.Context) {
+		uitheme.Apply(c)
+		tk := uitheme.Tokens(c)
+		mui.Column(c).Fill().Background(tk.BgLayout).Children(func() {
+			screen.View(c)
+		})
+	}, 1200, 800, mui.TesterOptions{Dark: false})
+	waitSummaries(t, tt, screen)
+	tt.Advance(900 * time.Millisecond)
+	tt.Frame()
+
+	f1, err := os.Create(filepath.Join(dir, "albums_light_gallery.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(f1, tt.Image()); err != nil {
+		f1.Close()
+		t.Fatal(err)
+	}
+	f1.Close()
+
+	if err := tt.Click("Summer 2026"); err != nil {
+		t.Fatal(err)
+	}
+	waitMembers(t, tt, screen, "beach.jpg")
+	tt.Advance(900 * time.Millisecond)
+	tt.Frame()
+
+	f2, err := os.Create(filepath.Join(dir, "albums_light_detail.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f2.Close()
+	if err := png.Encode(f2, tt.Image()); err != nil {
+		t.Fatal(err)
 	}
 }

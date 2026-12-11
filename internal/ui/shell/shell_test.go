@@ -91,17 +91,3 @@ func TestShellToastEvent(t *testing.T) {
 	}
 	sub.Cancel()
 }
-
-func TestFormatBytes(t *testing.T) {
-	cases := map[uint64]string{
-		512:     "512 B",
-		2048:    "2.0 KB",
-		1 << 30: "1.0 GB",
-		2 << 40: "2.0 TB",
-	}
-	for bytes, want := range cases {
-		if got := formatBytes(bytes); got != want {
-			t.Errorf("formatBytes(%d) = %q, want %q", bytes, got, want)
-		}
-	}
-}

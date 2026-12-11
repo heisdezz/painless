@@ -9,6 +9,8 @@ import (
 	lobetheme "github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"painless/internal/domain"
+	"painless/internal/format"
+	"painless/internal/ui/components/mediacard"
 )
 
 // backupTab renders the database health card and the snapshot list.
@@ -20,7 +22,7 @@ func (s *Screen) backupTab(c *mui.Context) {
 	}
 	tk := lobetheme.TokensOf(c)
 
-	mui.Column(c).Fill().Gap(12).Children(func() {
+	scrollableTab(c, "tab-backup", func() {
 		s.healthCard(c, tk)
 		s.snapshotsCard(c, tk)
 
@@ -48,7 +50,7 @@ func (s *Screen) backupTab(c *mui.Context) {
 func (s *Screen) healthCard(c *mui.Context, tk *lobetheme.Tokens) {
 	card(c, "Database health", func() {
 		fieldRow(c, "Location", s.backups.DBPath())
-		fieldRow(c, "Size", formatBytes(s.backups.DBSizeBytes()))
+		fieldRow(c, "Size", format.BytesIEC(s.backups.DBSizeBytes()))
 
 		mui.Row(c).Shrink(0).Gap(12).AlignItems(mui.Center).Children(func() {
 			mui.Text(c, "Integrity").FontSize(tk.FontSizeSM - 1).TextColor(tk.TextTertiary).
@@ -142,15 +144,18 @@ func (s *Screen) snapshotsCard(c *mui.Context, tk *lobetheme.Tokens) {
 		mui.Column(c).Shrink(0).Gap(2).Children(func() {
 			for _, b := range backups {
 				backup := b
-				mui.Row(c).Shrink(0).Gap(12).Padding(6, 8).Radius(6).
-					AlignItems(mui.Center).Children(func() {
-					mui.Column(c).Width(280).Shrink(0).Gap(1).Children(func() {
-						mui.Text(c, backup.Name).FontSize(13).SingleLine()
+				row := mui.Row(c.Key(backup.Path)).Shrink(0).Gap(12).Padding(8, 10).
+					Radius(tk.BorderRadiusSM).AlignItems(mui.Center).Transition(mediacard.CardTransition)
+				if row.Hovered() {
+					row.Background(tk.FillTertiary)
+				}
+				row.Children(func() {
+					mui.Column(c).Grow(1).Basis(0).MinWidth(180).Gap(2).Children(func() {
+						mui.Text(c, backup.Name).FontSize(13).FontWeight(500).SingleLine()
 						mui.Text(c, backup.CreatedAt).FontSize(11).TextColor(tk.TextTertiary).SingleLine()
 					})
-					mui.Text(c, formatBytes(backup.SizeBytes)).
+					mui.Text(c, format.BytesIEC(backup.SizeBytes)).
 						FontSize(12).TextColor(tk.TextSecondary).Width(80).Shrink(0)
-					mui.Box(c).Grow(1)
 					action.Button(c, "Restore", action.ButtonProps{Size: lobetheme.Small}).OnClick(func() {
 						s.restorePath, s.restoreOpen = backup.Path, true
 					})

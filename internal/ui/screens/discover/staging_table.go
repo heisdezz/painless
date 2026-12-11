@@ -2,84 +2,145 @@ package discover
 
 import (
 	"fmt"
-	"path/filepath"
+	"time"
 
 	mui "github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/display"
+	"github.com/lobehub/lobe-mygo/pkg/feedback"
 	"github.com/lobehub/lobe-mygo/pkg/field"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
+	lobemotion "github.com/lobehub/lobe-mygo/pkg/motion"
 	lobetheme "github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"painless/internal/domain"
+	"painless/internal/format"
 )
 
+var stagedRowTransition = mui.ElementTransition{
+	Duration: 160 * time.Millisecond,
+	Ease:     lobemotion.EaseOut,
+	Colors:   true,
+	Enter:    &mui.Motion{Y: 4},
+	Exit:     &mui.Motion{Collapse: true},
+}
+
 func (s *Screen) stagingTable(c *mui.Context, tk *lobetheme.Tokens) {
+	s.mu.RLock()
+	ops := append([]domain.StagedOperation(nil), s.stagedOps...)
+	summary := s.summary
+	albums := append([]string(nil), s.albums...)
+	s.mu.RUnlock()
+
 	// With nothing staged the table area is simply empty; no empty state.
-	if len(s.stagedOps) == 0 {
+	if len(ops) == 0 {
 		return
 	}
 
-	mui.Column(c).Grow(1).Basis(0).Gap(8).Children(func() {
+	albumMoves := 0
+	for _, cnt := range summary.AlbumMoveCount {
+		albumMoves += cnt
+	}
+
+	mui.Column(c).Key("staging-table").Grow(1).Basis(0).Gap(10).Padding(14, 16).Radius(14).
+		Background(tk.BgContainer).Border(1, tk.BorderSecondary).Children(func() {
 		// 1. Batch toolbar
-		mui.Row(c).Shrink(0).Gap(8).AlignItems(mui.Center).Children(func() {
-			mui.Text(c, fmt.Sprintf("%d items ready for consolidation", len(s.stagedOps))).
-				FontSize(12).TextColor(tk.TextSecondary).FontWeight(500)
-
-			mui.Box(c).Grow(1)
-
-			action.Button(c, "Send All to Unknown", action.ButtonProps{
-				Variant: action.Default,
-				Size:    lobetheme.Small,
-			}).OnClick(func() {
-				s.batchAssignUnknown()
+		mui.Row(c).Shrink(0).Wrap().Gap(8).AlignItems(mui.Center).Children(func() {
+			mui.Row(c).Grow(1).MinWidth(180).Wrap().Gap(8).AlignItems(mui.Center).Children(func() {
+				mui.Text(c, fmt.Sprintf("%d items ready for consolidation", len(ops))).
+					FontSize(13).FontWeight(600)
+				if albumMoves > 0 {
+					display.Tag(c, fmt.Sprintf("%d albums", albumMoves), display.TagProps{
+						Size: lobetheme.Small, Color: display.TagBlue,
+					})
+				}
+				if summary.UnknownCount > 0 {
+					display.Tag(c, fmt.Sprintf("%d unknown", summary.UnknownCount), display.TagProps{
+						Size: lobetheme.Small, Color: display.TagGray,
+					})
+				}
+				if summary.DeleteCount > 0 {
+					display.Tag(c, fmt.Sprintf("%d delete", summary.DeleteCount), display.TagProps{
+						Size: lobetheme.Small, Color: display.TagRed,
+					})
+				}
 			})
 
-			action.Button(c, "Clear Staging", action.ButtonProps{
-				Variant: action.Default,
-				Size:    lobetheme.Small,
-			}).OnClick(func() {
-				s.ClearStaging()
-				s.requestRedraw()
+			mui.Row(c).Gap(8).Shrink(0).Children(func() {
+				action.Button(c, "Send All to Unknown", action.ButtonProps{
+					Variant: action.Default,
+					Size:    lobetheme.Small,
+				}).OnClick(func() {
+					s.batchAssignUnknown()
+				})
+
+				action.Button(c, "Clear Staging", action.ButtonProps{
+					Variant: action.Default,
+					Size:    lobetheme.Small,
+				}).TextColor(tk.Error).OnClick(func() {
+					s.ClearStaging()
+					s.requestRedraw()
+				})
 			})
 		})
 
 		// 2. Table Column Headers
-		mui.Row(c).Shrink(0).Padding(6, 12).Background(tk.BgElevated).
-			Radius(6).AlignItems(mui.Center).Children(func() {
+		mui.Row(c).Shrink(0).Padding(6, 12).Gap(10).Background(tk.BgLayout).
+			Radius(8).AlignItems(mui.Center).Children(func() {
 			mui.Text(c, "File Name & Path").FontSize(11).FontWeight(600).
-				TextColor(tk.TextSecondary).Width(320)
+				TextColor(tk.TextSecondary).Grow(2).Basis(0).MinWidth(140)
 			mui.Text(c, "Action").FontSize(11).FontWeight(600).
-				TextColor(tk.TextSecondary).Width(90)
+				TextColor(tk.TextSecondary).Width(76).Shrink(0)
 			mui.Text(c, "Target Destination").FontSize(11).FontWeight(600).
-				TextColor(tk.TextSecondary).Grow(1)
+				TextColor(tk.TextSecondary).Grow(2).Basis(0).MinWidth(140)
 			mui.Text(c, "Remove").FontSize(11).FontWeight(600).
-				TextColor(tk.TextSecondary).Width(50)
+				TextColor(tk.TextSecondary).Width(48).Shrink(0)
 		})
 
 		// 3. Staged Rows List
 		mui.Scroll(c).Grow(1).Basis(0).Children(func() {
-			mui.Column(c).Gap(4).Children(func() {
-				for _, op := range s.stagedOps {
-					s.stagedRow(c, tk, op)
+			mui.Column(c).Gap(6).Children(func() {
+				for _, op := range ops {
+					s.stagedRow(c, tk, op, albums)
 				}
 			})
 		})
 	})
 }
 
-func (s *Screen) stagedRow(c *mui.Context, tk *lobetheme.Tokens, op domain.StagedOperation) {
-	c.Key(op.ID)
+func (s *Screen) executingTablePlaceholder(c *mui.Context, tk *lobetheme.Tokens) {
+	s.mu.RLock()
+	cur, tot := s.execCurrent, s.execTotal
+	s.mu.RUnlock()
 
-	baseName := filepath.Base(op.SourcePath)
-	if baseName == "." || baseName == "/" {
-		baseName = op.SourcePath
+	var pct float32
+	if tot > 0 {
+		pct = (float32(cur) / float32(tot)) * 100
 	}
+
+	mui.Column(c).Key("staging-executing").Grow(1).Basis(0).Center().Padding(24).Radius(14).
+		Background(tk.BgContainer).Border(1, tk.BorderSecondary).Gap(12).Children(func() {
+		mui.Text(c, "Consolidating Staged Files").FontSize(15).FontWeight(600)
+		mui.Column(c).Width(360).MaxWidthPercent(100).Gap(6).Children(func() {
+			feedback.Progress(c, pct, feedback.ProgressProps{
+				Size:     lobetheme.Middle,
+				Status:   feedback.ProgressActive,
+				Label:    fmt.Sprintf("Processing item %d of %d...", cur, tot),
+				ShowInfo: true,
+			})
+		})
+		mui.Text(c, "Staging edits are locked until relocation finishes.").
+			FontSize(12).TextColor(tk.TextSecondary)
+	})
+}
+
+func (s *Screen) stagedRow(c *mui.Context, tk *lobetheme.Tokens, op domain.StagedOperation, albums []string) {
+	baseName := format.BaseName(op.SourcePath)
 
 	options := []field.SelectOption{
 		{Value: "unknown", Label: "Unknown / Unassigned (unknown/)"},
 	}
-	for _, a := range s.albums {
+	for _, a := range albums {
 		options = append(options, field.SelectOption{
 			Value: "album:" + a,
 			Label: "Album: " + a,
@@ -97,16 +158,22 @@ func (s *Screen) stagedRow(c *mui.Context, tk *lobetheme.Tokens, op domain.Stage
 		selectedVal = "album:" + op.TargetAlbumName
 	}
 
-	mui.Row(c).Padding(6, 12).Radius(6).AlignItems(mui.Center).
-		Background(tk.BgContainer).Children(func() {
+	row := mui.Row(c).Key(op.ID).Padding(8, 12).Radius(8).Gap(10).
+		AlignItems(mui.Center).Transition(stagedRowTransition)
+	bg := tk.BgLayout
+	if row.Hovered() {
+		bg = tk.FillTertiary
+	}
+	row.Background(bg).Border(1, tk.BorderSecondary).Children(func() {
 		// File path & name
-		mui.Column(c).Width(320).Gap(2).Children(func() {
-			mui.Text(c, baseName).FontSize(13).FontWeight(500).SingleLine()
-			mui.Text(c, op.SourcePath).FontSize(11).TextColor(tk.TextTertiary).SingleLine()
+		mui.Column(c).Grow(2).Basis(0).MinWidth(140).Gap(2).Children(func() {
+			mui.Text(c, baseName).FontSize(13).FontWeight(500).SingleLine().Ellipsis("...")
+			mui.Text(c, op.SourcePath).FontSize(11).Font("monospace").
+				TextColor(tk.TextTertiary).TruncateMiddle()
 		})
 
 		// Action tag
-		mui.Row(c).Width(90).Children(func() {
+		mui.Row(c).Width(76).Shrink(0).Children(func() {
 			tagColor := display.TagBlue
 			tagText := "MOVE"
 			if op.Action == domain.StageActionDelete {
@@ -120,12 +187,12 @@ func (s *Screen) stagedRow(c *mui.Context, tk *lobetheme.Tokens, op domain.Stage
 		})
 
 		// Destination selector
-		mui.Row(c).Grow(1).Children(func() {
+		mui.Row(c).Grow(2).Basis(0).MinWidth(140).Children(func() {
 			curVal := selectedVal
 			field.Select(c, &curVal, field.SelectProps{
 				Options: options,
 				Size:    lobetheme.Small,
-			}).Width(280)
+			}).FillWidth()
 
 			if curVal != selectedVal {
 				s.updateOpDestination(op.MediaID, curVal)
@@ -133,7 +200,7 @@ func (s *Screen) stagedRow(c *mui.Context, tk *lobetheme.Tokens, op domain.Stage
 		})
 
 		// Remove icon button
-		mui.Row(c).Width(50).Center().Children(func() {
+		mui.Row(c).Width(48).Shrink(0).Center().Children(func() {
 			action.ActionIcon(c, lucide.Trash2(), action.ActionIconProps{
 				Size:   lobetheme.Small,
 				Danger: true,

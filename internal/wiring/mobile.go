@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -49,6 +48,7 @@ type Mobile struct {
 	dbRoot  string // resolved library root the running server was opened at
 	srv     *mobile.Server
 	db      *storage.DB
+	thumbs  *thumbnail.Service
 	cancel  func() // stops the drive-event pump
 }
 
@@ -180,10 +180,11 @@ func (m *Mobile) startLocked() error {
 		Thumbnails:       thumbs,
 	})
 	if err := srv.Start(); err != nil {
+		thumbs.Close()
 		_ = db.Close()
 		return err
 	}
-	m.srv, m.db = srv, db
+	m.srv, m.db, m.thumbs = srv, db, thumbs
 	m.dbRoot = libRoot
 	logf(m.logs, "mobile sync", domain.LogLevelInfo,
 		"sync server listening on port %d for drive %s", m.portLocked(), root)
@@ -197,11 +198,14 @@ func (m *Mobile) stopLocked() error {
 		return nil
 	}
 	port := m.portLocked()
-	srv, db := m.srv, m.db
-	m.srv, m.db, m.dbRoot = nil, nil, ""
+	srv, db, thumbs := m.srv, m.db, m.thumbs
+	m.srv, m.db, m.thumbs, m.dbRoot = nil, nil, nil, ""
 	ctx, cancel := context.WithTimeout(context.Background(), mobileShutdownGrace)
 	defer cancel()
 	err := srv.Shutdown(ctx)
+	if thumbs != nil {
+		thumbs.Close()
+	}
 	if cerr := db.Close(); err == nil {
 		err = cerr
 	}
@@ -272,8 +276,7 @@ func dbSnapshotter(db *storage.DB) func(ctx context.Context) (string, func(), er
 			_ = os.Remove(path)
 			return "", nil, err
 		}
-		query := fmt.Sprintf("VACUUM INTO '%s';", strings.ReplaceAll(filepath.ToSlash(path), "'", "''"))
-		if _, err := db.Raw().ExecContext(ctx, query); err != nil {
+		if err := storage.Snapshot(ctx, db.Raw(), path); err != nil {
 			_ = os.Remove(path)
 			return "", nil, err
 		}

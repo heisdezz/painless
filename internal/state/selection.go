@@ -91,13 +91,6 @@ func (sel *Selection) Anchor() int64 {
 	return sel.anchor
 }
 
-// SetAnchor moves the range-selection anchor without changing membership.
-func (sel *Selection) SetAnchor(id int64) {
-	sel.mu.Lock()
-	defer sel.mu.Unlock()
-	sel.anchor = id
-}
-
 // Has reports whether id is selected.
 func (sel *Selection) Has(id int64) bool {
 	sel.mu.RLock()

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"painless/internal/domain"
+	"painless/internal/format"
 	"painless/internal/gdrive"
 	"painless/internal/state"
 )
@@ -131,7 +132,7 @@ func TestGDriveBackupNow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BackupNow: %v", err)
 	}
-	if msg != fmt.Sprintf("Uploaded %s (%s)", "snapshot.db", formatBytes(1536)) {
+	if msg != fmt.Sprintf("Uploaded %s (%s)", "snapshot.db", format.Bytes(1536)) {
 		t.Fatalf("message = %q", msg)
 	}
 	if fake.backupCalls != 1 {

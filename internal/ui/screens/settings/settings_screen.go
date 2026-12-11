@@ -201,8 +201,8 @@ func (s *Screen) View(c *mui.Context) {
 	s.syncMobile()
 	s.syncThumbnails()
 	s.syncAutoplay()
-	mui.Column(c).Fill().Padding(0, 28, 40).Gap(16).Children(func() {
-		mui.Box(c).Height(1).FillWidth().Background(tk.Border)
+	mui.Column(c).Fill().Padding(0, 28, 40).Gap(14).Children(func() {
+		mui.Box(c).Height(1).FillWidth().Background(tk.BorderSecondary)
 		nav.Tabs(c, &s.tab, nav.TabsProps{
 			Items:   tabItems,
 			Variant: nav.TabsSquare,
@@ -220,7 +220,7 @@ func (s *Screen) View(c *mui.Context) {
 			case 4:
 				s.generalTab(c)
 			}
-		})
+		}).Grow(1).Basis(0)
 	})
 }
 

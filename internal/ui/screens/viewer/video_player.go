@@ -14,6 +14,7 @@ import (
 	lobetheme "github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"painless/internal/domain"
+	"painless/internal/format"
 )
 
 const (
@@ -29,7 +30,7 @@ func (s *Screen) renderVideoPlayer(c *mui.Context, tk *lobetheme.Tokens, item *d
 
 	s.ensureVideoInitialized(item)
 
-	// Theater stage: the frame fills the dark canvas and the slim control
+	// Theater stage: the frame fills the canvas and the slim control
 	// strip sits at its foot, without a floating card around it.
 	mui.Column(c).Grow(1).Basis(0).Children(func() {
 		// Clip keeps a zoomed frame inside the stage instead of letting it
@@ -37,112 +38,184 @@ func (s *Screen) renderVideoPlayer(c *mui.Context, tk *lobetheme.Tokens, item *d
 		s.mu.RLock()
 		zoomed := s.videoZoom > 1
 		panning := s.videoPanning
+		loading, videoErr := s.videoLoading, s.videoErr
+		zoom, panX, panY := s.videoZoom, s.videoPanX, s.videoPanY
 		s.mu.RUnlock()
-		cursor := mui.CursorDefault
-		if zoomed {
-			cursor = mui.CursorGrab
-		}
-		if panning {
-			cursor = mui.CursorGrabbing
-		}
-		stageBox := mui.Box(c).Grow(1).Basis(0).Center().Clip().Cursor(cursor)
-		// Take the wheel and drag anywhere on the stage, including the
-		// letterboxed margins: the video element itself may not be under the
-		// pointer, and the pressed element keeps the drag moves.
-		stageBox.HandleInput(s.handleVideoInput).Children(func() {
-			s.mu.RLock()
-			loading, videoErr := s.videoLoading, s.videoErr
-			zoom, panX, panY := s.videoZoom, s.videoPanX, s.videoPanY
-			s.mu.RUnlock()
-			if s.videoPlayer != nil {
-				// Contain keeps the player's aspect ratio while filling the
-				// stage; the system engine decodes at the source ratio.
-				// Scaling about the box's top-left and panning by the
-				// pointer-anchored offset zooms into the pixel under the
-				// mouse, not the middle of the frame.
-				mui.Video(c, s.videoPlayer).Fill().Fit(mui.Contain).
-					Transform(mui.Scaling(zoom, zoom).Then(mui.Translation(panX, panY))).
-					TransformOrigin(0, 0)
-				// Keep the spinner up until the first picture is ready. The
-				// Video element above is still built, so the engine can
-				// load and wake the frame that takes it away.
-				if loading || !s.videoPlayer.Ready() {
+		mui.Box(c).Grow(1).Basis(0).Children(func() {
+			stageBox := mui.Box(c).Fill().Center().Clip().
+				Cursor(stageCursor(zoomed, panning)).Bind(&s.stageHandle)
+			// Take the wheel and drag anywhere on the stage, including the
+			// letterboxed margins: the video element itself may not be under the
+			// pointer, and the pressed element keeps the drag moves.
+			stageBox.HandleInput(s.handleVideoInput).Children(func() {
+				if s.videoPlayer != nil {
+					// Contain keeps the player's aspect ratio while filling the
+					// stage; the system engine decodes at the source ratio.
+					// Scaling about the box's top-left and panning by the
+					// pointer-anchored offset zooms into the pixel under the
+					// mouse, not the middle of the frame.
+					mui.Video(c, s.videoPlayer).Fill().Fit(mui.Contain).
+						Transform(mui.Scaling(zoom, zoom).Then(mui.Translation(panX, panY))).
+						TransformOrigin(0, 0)
+					// Keep the spinner up until the first picture is ready. The
+					// Video element above is still built, so the engine can
+					// load and wake the frame that takes it away.
+					if loading || !s.videoPlayer.Ready() {
+						renderVideoLoading(c, tk, "Loading video…")
+					}
+				} else if loading {
 					renderVideoLoading(c, tk, "Loading video…")
+				} else if videoErr != "" {
+					renderStageError(c, tk, lucide.Film(), videoErr, "Preview decoding is unavailable for this video.")
+				} else {
+					renderStageError(c, tk, lucide.Film(), "No video preview available", "Preview decoding is unavailable for this video.")
 				}
-			} else if loading {
-				renderVideoLoading(c, tk, "Loading video…")
-			} else if videoErr != "" {
-				mui.Text(c, videoErr).FontSize(13).TextColor(tk.TextTertiary)
-			} else {
-				mui.Text(c, "No video preview available").
-					FontSize(13).TextColor(tk.TextTertiary)
+			})
+			if s.videoPlayer != nil && !loading && s.videoPlayer.Ready() && zoom > 1.01 {
+				renderVideoZoomBadge(c, tk, zoom, func() { s.resetVideoZoom() })
 			}
 		})
 		s.videoControlsBar(c, tk, item)
 	})
 }
 
+func stageCursor(zoomed, panning bool) mui.Cursor {
+	if panning {
+		return mui.CursorGrabbing
+	}
+	if zoomed {
+		return mui.CursorGrab
+	}
+	return mui.CursorDefault
+}
+
 // renderVideoLoading overlays a quiet spinner while a player opens or waits
 // for its first frame, so the stage doesn't claim there is no video yet.
 func renderVideoLoading(c *mui.Context, tk *lobetheme.Tokens, label string) {
-	mui.Column(c).Absolute().Fill().Center().Gap(12).PassThrough().Children(func() {
-		spin := mui.Icon(c, lucide.LoaderCircle()).FontSize(28).TextColor(tk.TextTertiary)
-		spin.Rotate(spin.Loop("video-loading", time.Second, mui.Linear) * 360)
-		mui.Text(c, label).FontSize(12).TextColor(tk.TextTertiary)
+	mui.Column(c).Absolute().Fill().Center().PassThrough().Children(func() {
+		renderStageSpinner(c, tk, label)
 	})
 }
 
-// handleVideoInput zooms on wheel notches, two-finger scroll and pinches,
-// all at the pointer. X and Y here are element-local, as MyGo reports them.
-func (s *Screen) handleVideoInput(ev mui.InputEvent) bool {
+func renderStageError(c *mui.Context, tk *lobetheme.Tokens, icon *uiSVG, title, subtitle string) {
+	mui.Column(c).Center().Gap(8).Padding(24).MaxWidth(360).Children(func() {
+		mui.Icon(c, icon).FontSize(30).TextColor(tk.TextTertiary)
+		mui.Text(c, title).FontSize(13).FontWeight(500).TextColor(tk.TextSecondary).TextAlign(mui.Center)
+		if subtitle != "" {
+			mui.Text(c, subtitle).FontSize(12).TextColor(tk.TextTertiary).TextAlign(mui.Center).Wrap()
+		}
+	})
+}
+
+func renderVideoZoomBadge(c *mui.Context, tk *lobetheme.Tokens, zoom float32, onReset func()) {
+	mui.Row(c).Absolute().Top(12).Right(12).PassThrough().Children(func() {
+		mui.Row(c).Key("video-zoom-badge").
+			Padding(4, 10).Gap(6).Radius(999).AlignItems(mui.Center).
+			Background(tk.BgElevated.Alpha(0.9)).
+			Border(1, tk.BorderSecondary).
+			Shadow(0, 4, 12, 0, tk.Shadow).
+			Transition(hudPillTransition).
+			Children(func() {
+				mui.Text(c, fmt.Sprintf("%d%% · Drag to pan", int(math.Round(float64(zoom*100))))).
+					FontSize(11).FontWeight(500).TextColor(tk.TextSecondary).
+					FontFeatures("tnum").SingleLine()
+				action.ActionIcon(c, lucide.X(), action.ActionIconProps{
+					BlockSize: 20,
+					GlyphSize: 12,
+					Title:     "Reset Video Zoom",
+				}).Radius(999).OnClick(onReset)
+			})
+	})
+}
+
+type uiSVG = mui.SVG
+
+type zoomPanFields struct {
+	zoom        *float32
+	panX        *float32
+	panY        *float32
+	pointerDown *bool
+	panning     *bool
+	dragX       *float32
+	dragY       *float32
+	panStartX   *float32
+	panStartY   *float32
+	snapZoom    *bool
+}
+
+func (s *Screen) videoZoomPan() zoomPanFields {
+	return zoomPanFields{
+		zoom:        &s.videoZoom,
+		panX:        &s.videoPanX,
+		panY:        &s.videoPanY,
+		pointerDown: &s.videoPointerDown,
+		panning:     &s.videoPanning,
+		dragX:       &s.videoDragX,
+		dragY:       &s.videoDragY,
+		panStartX:   &s.videoPanStartX,
+		panStartY:   &s.videoPanStartY,
+	}
+}
+
+func (s *Screen) handleStageZoomPan(ev mui.InputEvent, fields zoomPanFields, onDoubleClick func(x, y float32)) bool {
 	switch ev.Kind {
 	case mui.InputPointerDown:
 		if ev.Button == 0 {
+			if ev.Clicks >= 2 && onDoubleClick != nil {
+				onDoubleClick(ev.X, ev.Y)
+				return true
+			}
 			// Take the press so MyGo keeps sending its moves and release
 			// to the stage even after the pointer leaves it. Panning is a
 			// plain drag, but only while the frame is zoomed in.
 			s.mu.Lock()
-			s.videoPointerDown = true
-			s.videoPanning = s.videoZoom > 1
-			s.videoDragX, s.videoDragY = ev.X, ev.Y
-			s.videoPanStartX, s.videoPanStartY = s.videoPanX, s.videoPanY
+			*fields.pointerDown = true
+			*fields.panning = *fields.zoom > 1
+			*fields.dragX, *fields.dragY = ev.X, ev.Y
+			*fields.panStartX, *fields.panStartY = *fields.panX, *fields.panY
 			s.mu.Unlock()
 			return true
 		}
 	case mui.InputPointerMove:
 		s.mu.RLock()
-		down := s.videoPointerDown
+		down := *fields.pointerDown
 		s.mu.RUnlock()
 		if down && ev.Button == 0 {
 			s.mu.Lock()
-			if s.videoZoom > 1 {
+			if *fields.zoom > 1 {
 				// Pointer moves arrive in element-local (pre-transform)
 				// coords; pan is a screen-space offset. Convert the drag
 				// by the zoom so the picture follows the cursor exactly,
 				// and the point under it is what the next zoom anchors on.
-				zoom := s.videoZoom
-				s.videoPanning = true
-				s.videoPanX += (ev.X - s.videoDragX) * zoom
-				s.videoPanY += (ev.Y - s.videoDragY) * zoom
+				zoom := *fields.zoom
+				*fields.panning = true
+				*fields.panX += (ev.X - *fields.dragX) * zoom
+				*fields.panY += (ev.Y - *fields.dragY) * zoom
+				if fields.snapZoom != nil {
+					*fields.snapZoom = true
+				}
 			} else {
 				// Back at 1x there is nothing to pan over.
-				s.videoPanning = false
+				*fields.panning = false
 			}
-			s.videoDragX, s.videoDragY = ev.X, ev.Y
+			*fields.dragX, *fields.dragY = ev.X, ev.Y
 			s.mu.Unlock()
 			s.requestRedraw()
 			return true
 		}
 	case mui.InputPointerUp:
 		s.mu.RLock()
-		down := s.videoPointerDown
+		down := *fields.pointerDown
 		s.mu.RUnlock()
 		if down && ev.Button == 0 {
 			s.mu.Lock()
-			s.videoPointerDown = false
-			s.videoPanning = false
+			*fields.pointerDown = false
+			*fields.panning = false
 			if ev.Canceled {
-				s.videoPanX, s.videoPanY = s.videoPanStartX, s.videoPanStartY
+				*fields.panX, *fields.panY = *fields.panStartX, *fields.panStartY
+				if fields.snapZoom != nil {
+					*fields.snapZoom = true
+				}
 			}
 			s.mu.Unlock()
 			s.requestRedraw()
@@ -150,7 +223,7 @@ func (s *Screen) handleVideoInput(ev mui.InputEvent) bool {
 		}
 	case mui.InputZoom:
 		if ev.Scale > 0 {
-			s.zoomVideoAt(ev.X, ev.Y, ev.Scale)
+			s.zoomFieldsAt(fields, ev.X, ev.Y, ev.Scale, true)
 			return true
 		}
 	case mui.InputScroll:
@@ -167,24 +240,24 @@ func (s *Screen) handleVideoInput(ev mui.InputEvent) bool {
 		} else {
 			factor = 1 / videoZoomStep
 		}
-		s.zoomVideoAt(ev.X, ev.Y, factor)
+		s.zoomFieldsAt(fields, ev.X, ev.Y, factor, true)
 		return true
 	}
 	return false
 }
 
-// zoomVideoAt scales the frame by factor. Zooming in keeps the picture point
+// zoomFieldsAt scales the frame by factor. Zooming in keeps the picture point
 // under the pointer fixed (MyGo reports it in element-local coords, so its
 // screen offset is pan + zoom*p). Zooming out keeps the *original* zoom-in
 // anchor instead of the cursor: pan grows as zoom-1, so scaling it by the
 // change in zoom-1 retraces the zoom. The frame returns to center at 1x no
 // matter where the cursor is when the user zooms out.
-func (s *Screen) zoomVideoAt(x, y, factor float32) {
+func (s *Screen) zoomFieldsAt(fields zoomPanFields, x, y, factor float32, snap bool) {
 	if factor <= 0 || factor == 1 {
 		return
 	}
 	s.mu.Lock()
-	oldZoom := s.videoZoom
+	oldZoom := *fields.zoom
 	zoom := oldZoom * factor
 	if zoom < 1 {
 		zoom, factor = 1, 1/oldZoom
@@ -199,27 +272,47 @@ func (s *Screen) zoomVideoAt(x, y, factor float32) {
 			if oldZoom > 1 {
 				scale = (zoom - 1) / (oldZoom - 1)
 			}
-			s.videoPanX *= scale
-			s.videoPanY *= scale
+			*fields.panX *= scale
+			*fields.panY *= scale
 		} else {
 			// The cursor's screen offset is pan + zoom*p. Keep that point
 			// at the same offset after the zoom, wherever we panned to.
-			anchorX := s.videoPanX + oldZoom*x
-			anchorY := s.videoPanY + oldZoom*y
-			s.videoPanX, s.videoPanY = anchorX-zoom*x, anchorY-zoom*y
+			anchorX := *fields.panX + oldZoom*x
+			anchorY := *fields.panY + oldZoom*y
+			*fields.panX, *fields.panY = anchorX-zoom*x, anchorY-zoom*y
 		}
-		s.videoZoom = zoom
+		*fields.zoom = zoom
+		if fields.snapZoom != nil && snap {
+			*fields.snapZoom = true
+		}
 	}
 	s.mu.Unlock()
 	s.requestRedraw()
 }
 
+func resetFieldsZoomLocked(fields zoomPanFields, snap bool) {
+	*fields.zoom, *fields.panX, *fields.panY = 1, 0, 0
+	*fields.panning = false
+	*fields.pointerDown = false
+	if fields.snapZoom != nil && snap {
+		*fields.snapZoom = true
+	}
+}
+
+// handleVideoInput zooms on wheel notches, two-finger scroll and pinches,
+// all at the pointer. X and Y here are element-local, as MyGo reports them.
+func (s *Screen) handleVideoInput(ev mui.InputEvent) bool {
+	return s.handleStageZoomPan(ev, s.videoZoomPan(), nil)
+}
+
+func (s *Screen) zoomVideoAt(x, y, factor float32) {
+	s.zoomFieldsAt(s.videoZoomPan(), x, y, factor, true)
+}
+
 // resetVideoZoom returns the frame to its natural size.
 func (s *Screen) resetVideoZoom() {
 	s.mu.Lock()
-	s.videoZoom, s.videoPanX, s.videoPanY = 1, 0, 0
-	s.videoPanning = false
-	s.videoPointerDown = false
+	resetFieldsZoomLocked(s.videoZoomPan(), true)
 	s.mu.Unlock()
 	s.requestRedraw()
 }
@@ -265,7 +358,8 @@ func (s *Screen) ensureVideoInitialized(item *domain.MediaItem) {
 }
 
 func (s *Screen) videoControlsBar(c *mui.Context, tk *lobetheme.Tokens, item *domain.MediaItem) {
-	mui.Row(c).Shrink(0).Padding(10, 16).AlignItems(mui.Center).Gap(12).Children(func() {
+	mui.Row(c).Shrink(0).Padding(10, 16).AlignItems(mui.Center).Gap(12).
+		Background(tk.BgContainer).BorderWidth(1, 0, 0, 0).BorderColor(tk.BorderSecondary).Children(func() {
 		// Play/Pause button
 		isPlaying := false
 		if s.videoPlayer != nil {
@@ -280,9 +374,10 @@ func (s *Screen) videoControlsBar(c *mui.Context, tk *lobetheme.Tokens, item *do
 		}
 
 		action.ActionIcon(c, playIcon, action.ActionIconProps{
-			Size:  lobetheme.Middle,
-			Title: playTitle,
-		}).TextColor(tk.TextTertiary).OnClick(func() {
+			Variant: action.ActionIconFilled,
+			Size:    lobetheme.Middle,
+			Title:   playTitle,
+		}).Radius(999).TextColor(tk.Text).OnClick(func() {
 			s.togglePlayPause()
 		})
 
@@ -296,8 +391,16 @@ func (s *Screen) videoControlsBar(c *mui.Context, tk *lobetheme.Tokens, item *do
 			totalDur = float64(*item.DurationSeconds)
 		}
 
-		mui.Text(c, formatSeconds(curPos)+" / "+formatSeconds(totalDur)).
-			FontSize(12).TextColor(tk.TextTertiary).Shrink(0).SingleLine()
+		mui.Row(c).AlignItems(mui.Center).Gap(4).Shrink(0).Children(func() {
+			mui.Text(c, format.DurationMMSS(curPos)).
+				FontSize(12).FontWeight(500).TextColor(tk.Text).
+				FontFeatures("tnum").SingleLine()
+			mui.Text(c, "/").
+				FontSize(12).TextColor(tk.TextTertiary).SingleLine()
+			mui.Text(c, format.DurationMMSS(totalDur)).
+				FontSize(12).TextColor(tk.TextSecondary).
+				FontFeatures("tnum").SingleLine()
+		})
 
 		// Scrubber slider. While dragged, the slider keeps its own value; the
 		// player seeks as the value settles instead of on every pixel.
@@ -306,8 +409,9 @@ func (s *Screen) videoControlsBar(c *mui.Context, tk *lobetheme.Tokens, item *do
 			sliderPos = s.seekPos
 		}
 		slider := choice.Slider(c, &sliderPos, choice.SliderProps{
-			Min: 0,
-			Max: totalDur,
+			Min:      0,
+			Max:      totalDur,
+			Disabled: s.videoPlayer == nil || totalDur <= 0,
 		}).Grow(1)
 		pressed := slider.Pressed()
 		if pressed {
@@ -340,10 +444,15 @@ func (s *Screen) videoControlsBar(c *mui.Context, tk *lobetheme.Tokens, item *do
 			muteTitle = "Unmute"
 		}
 
-		action.ActionIcon(c, muteIcon, action.ActionIconProps{
-			Size:  lobetheme.Middle,
-			Title: muteTitle,
-		}).TextColor(tk.TextTertiary).OnClick(func() {
+		muteBtn := action.ActionIcon(c, muteIcon, action.ActionIconProps{
+			Size:   lobetheme.Middle,
+			Active: isMuted,
+			Title:  muteTitle,
+		}).TextColor(tk.TextSecondary)
+		if isMuted {
+			muteBtn.TextColor(tk.Text)
+		}
+		muteBtn.OnClick(func() {
 			if s.videoPlayer != nil {
 				s.videoPlayer.SetMuted(!isMuted)
 				s.requestRedraw()
@@ -355,9 +464,18 @@ func (s *Screen) videoControlsBar(c *mui.Context, tk *lobetheme.Tokens, item *do
 		s.mu.RLock()
 		zoom := s.videoZoom
 		s.mu.RUnlock()
-		action.Button(c, fmt.Sprintf("%d%%", int(zoom*100)), action.ButtonProps{
-			Variant: action.Text, Size: lobetheme.Small,
-		}).Shrink(0).OnClick(func() { s.resetVideoZoom() })
+		zoomVariant := action.Text
+		if zoom > 1.01 {
+			zoomVariant = action.Filled
+		}
+		zoomBtn := action.Button(c, fmt.Sprintf("%d%%", int(math.Round(float64(zoom*100)))), action.ButtonProps{
+			Variant: zoomVariant,
+			Size:    lobetheme.Small,
+		}).Shrink(0).Radius(999).FontFeatures("tnum").Label("Reset Video Zoom")
+		if zoom <= 1.01 {
+			zoomBtn.TextColor(tk.TextSecondary)
+		}
+		zoomBtn.OnClick(func() { s.resetVideoZoom() })
 	})
 }
 
@@ -411,14 +529,4 @@ func (s *Screen) stopVideoLocked() {
 	if s.throttler != nil {
 		s.throttler.Resume()
 	}
-}
-
-func formatSeconds(sec float64) string {
-	if sec < 0 {
-		sec = 0
-	}
-	s := int(sec)
-	m := s / 60
-	s = s % 60
-	return fmt.Sprintf("%02d:%02d", m, s)
 }
