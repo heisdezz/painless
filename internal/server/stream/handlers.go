@@ -167,6 +167,10 @@ func (s Routes) serveThumbnailID(w http.ResponseWriter, r *http.Request, id int6
 		http.Error(w, "thumbnail unavailable", http.StatusInternalServerError)
 		return
 	}
+	if len(data) == 0 {
+		http.Error(w, "thumbnails disabled", http.StatusServiceUnavailable)
+		return
+	}
 
 	w.Header().Set("Content-Type", "image/webp")
 	w.Header().Set("Cache-Control", thumbnailCache)

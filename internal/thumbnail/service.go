@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"painless/internal/domain"
@@ -30,15 +31,25 @@ type Options struct {
 	Concurrency    int
 }
 
+type inflightCall struct {
+	done    chan struct{}
+	data    []byte
+	err     error
+	waiters int
+	cancel  context.CancelFunc
+}
+
 // Service resolves thumbnails from memory, then the drive cache, then by
 // generating a WebP preview. It is safe for concurrent use.
 type Service struct {
-	opts     Options
-	disk     *diskCache
-	mem      *memoryCache
-	throttle *Throttler
-	webp     *webpPool
-	sem      chan struct{}
+	opts       Options
+	disk       *diskCache
+	mem        *memoryCache
+	throttle   *Throttler
+	webp       *webpPool
+	sem        chan struct{}
+	inflightMu sync.Mutex
+	inflight   map[string]*inflightCall
 }
 
 // New creates a thumbnail service for one drive root.
@@ -69,6 +80,7 @@ func New(opts Options) *Service {
 		throttle: throttle,
 		webp:     newWebPPool(opts.Concurrency, opts.FFmpeg, opts.Quality, throttle),
 		sem:      make(chan struct{}, opts.Concurrency),
+		inflight: make(map[string]*inflightCall),
 	}
 }
 
@@ -97,6 +109,61 @@ func (s *Service) Get(ctx context.Context, item domain.MediaItem) ([]byte, error
 		return data, nil
 	}
 
+	s.inflightMu.Lock()
+	call, ok := s.inflight[item.FileHash]
+	if ok {
+		call.waiters++
+	} else {
+		callCtx, cancel := context.WithCancel(context.Background())
+		call = &inflightCall{
+			done:    make(chan struct{}),
+			waiters: 1,
+			cancel:  cancel,
+		}
+		s.inflight[item.FileHash] = call
+		go s.runInflight(callCtx, call, item)
+	}
+	s.inflightMu.Unlock()
+
+	select {
+	case <-call.done:
+		return call.data, call.err
+	case <-ctx.Done():
+		s.inflightMu.Lock()
+		select {
+		case <-call.done:
+			s.inflightMu.Unlock()
+			return call.data, call.err
+		default:
+			call.waiters--
+			if call.waiters == 0 {
+				if s.inflight[item.FileHash] == call {
+					delete(s.inflight, item.FileHash)
+				}
+				call.cancel()
+			}
+			s.inflightMu.Unlock()
+			return nil, ctx.Err()
+		}
+	}
+}
+
+func (s *Service) runInflight(ctx context.Context, call *inflightCall, item domain.MediaItem) {
+	defer func() {
+		call.cancel()
+		s.inflightMu.Lock()
+		if s.inflight[item.FileHash] == call {
+			delete(s.inflight, item.FileHash)
+		}
+		close(call.done)
+		s.inflightMu.Unlock()
+	}()
+
+	data, err := s.generateAndCache(ctx, item)
+	call.data, call.err = data, err
+}
+
+func (s *Service) generateAndCache(ctx context.Context, item domain.MediaItem) ([]byte, error) {
 	select {
 	case s.sem <- struct{}{}:
 		defer func() { <-s.sem }()
@@ -156,7 +223,9 @@ func (s *Service) generate(ctx context.Context, item domain.MediaItem) ([]byte, 
 	case domain.MediaTypeImage:
 		img, err := decodeImage(source)
 		if err != nil {
-			return nil, err
+			// Fall back to ffmpeg for formats Go's image package does not
+			// decode (e.g. GIF, BMP, TIFF) or images past maxDecodePixels.
+			return extractImageFrame(ctx, s.opts.FFmpeg, source, s.opts.MaxDimension, s.opts.Quality, s.throttle)
 		}
 		resized := resizeImage(img, s.opts.MaxDimension)
 		if data, err := s.webp.encode(ctx, resized); err == nil {

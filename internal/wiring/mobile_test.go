@@ -3,6 +3,10 @@ package wiring
 import (
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -12,6 +16,7 @@ import (
 
 	"painless/internal/domain"
 	"painless/internal/state"
+	"painless/internal/storage"
 )
 
 // freePort reserves an ephemeral port and releases it for the test server.
@@ -196,4 +201,76 @@ func TestMobileSettingsFileIsJSON(t *testing.T) {
 	if _, ok := doc["mobile_token"]; !ok {
 		t.Fatalf("mobile_token key missing: %s", data)
 	}
+}
+
+func TestMobileServesThumbnailsEndToEnd(t *testing.T) {
+	root := t.TempDir()
+	imgPath := filepath.Join(root, "albums", "trips", "cover.jpg")
+	if err := os.MkdirAll(filepath.Dir(imgPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(imgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	img := image.NewRGBA(image.Rect(0, 0, 120, 90))
+	for y := 0; y < 90; y++ {
+		for x := 0; x < 120; x++ {
+			img.Set(x, y, color.RGBA{R: uint8(x), G: uint8(y), B: 200, A: 255})
+		}
+	}
+	if err := jpeg.Encode(f, img, &jpeg.Options{Quality: 90}); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	f.Close()
+
+	db, err := storage.Open(root, storage.OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Raw().Exec(`INSERT INTO albums (id, name, relative_path) VALUES (1, 'Trips', 'albums/trips')`); err != nil {
+		t.Fatal(err)
+	}
+	res, err := db.Raw().Exec(`INSERT INTO media_items (file_hash, original_relative_path, current_relative_path, file_size, mime_type, album_id, created_at)
+		VALUES ('hash-cover', 'albums/trips/cover.jpg', 'albums/trips/cover.jpg', 1024, 'image/jpeg', 1, '2026-01-01 00:00:00')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mediaID, _ := res.LastInsertId()
+	db.Close()
+
+	st := newDriveStore(t, root)
+	m := NewMobile(st)
+	defer m.Close()
+	port := freePort(t)
+	m.SetPort(port)
+	m.SetEnabled(true)
+	waitFor(t, "mobile server ready", func() bool { return pingURL(t, port) })
+
+	for _, path := range []string{
+		fmt.Sprintf("/thumbnail/%d", mediaID),
+		fmt.Sprintf("/api/thumbnail/%d", mediaID),
+		fmt.Sprintf("/thumbnail?mediaId=%d", mediaID),
+	} {
+		resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d%s", port, path))
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200 (%s)", path, resp.StatusCode, body)
+		}
+		if ct := resp.Header.Get("Content-Type"); ct != "image/webp" {
+			t.Fatalf("GET %s Content-Type = %q, want image/webp", path, ct)
+		}
+		if len(body) < 16 || string(body[:4]) != "RIFF" || string(body[8:12]) != "WEBP" {
+			t.Fatalf("GET %s did not return WebP bytes (len=%d)", path, len(body))
+		}
+	}
+
+	// Stopping must cleanly tear down server and thumbnail encoders.
+	m.SetEnabled(false)
+	waitFor(t, "mobile server stopped", func() bool { return !pingURL(t, port) })
 }

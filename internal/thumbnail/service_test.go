@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/gif"
 	"image/jpeg"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -83,6 +85,34 @@ func writeTestJPEG(t testing.TB, path string, width, height int) {
 	}
 }
 
+func writeTestGIF(t testing.TB, path string, width, height int) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	paletted := image.NewPaletted(image.Rect(0, 0, width, height), color.Palette{
+		color.RGBA{R: 255, G: 0, B: 0, A: 255},
+		color.RGBA{R: 0, G: 128, B: 255, A: 255},
+	})
+	for y := 0; y < height; y++ {
+		for x := 0; x < width; x++ {
+			if (x+y)%2 == 0 {
+				paletted.SetColorIndex(x, y, 0)
+			} else {
+				paletted.SetColorIndex(x, y, 1)
+			}
+		}
+	}
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if err := gif.Encode(file, paletted, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func assertWebP(t *testing.T, data []byte, maxDimension int) {
 	t.Helper()
 	if len(data) < 16 || string(data[:4]) != "RIFF" || string(data[8:12]) != "WEBP" {
@@ -146,6 +176,34 @@ func TestImageThumbnailAndDiskCache(t *testing.T) {
 	}
 }
 
+func TestImageFallbackGIFAndOversized(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not available")
+	}
+	orig := maxDecodePixels
+	maxDecodePixels = 100
+	t.Cleanup(func() { maxDecodePixels = orig })
+
+	root := t.TempDir()
+	writeTestJPEG(t, filepath.Join(root, "big.jpg"), 512, 384)
+	writeTestGIF(t, filepath.Join(root, "anim.gif"), 400, 300)
+
+	service := New(Options{DriveRoot: root, MaxDimension: 320})
+	defer service.Close()
+
+	oversized, err := service.Get(context.Background(), testItem("big.jpg", "oversized1", "image/jpeg"))
+	if err != nil {
+		t.Fatalf("oversized image Get err = %v", err)
+	}
+	assertWebP(t, oversized, 320)
+
+	gifThumb, err := service.Get(context.Background(), testItem("anim.gif", "gifhash1", "image/gif"))
+	if err != nil {
+		t.Fatalf("gif Get err = %v", err)
+	}
+	assertWebP(t, gifThumb, 320)
+}
+
 func TestGetPath(t *testing.T) {
 	root := t.TempDir()
 	writeTestJPEG(t, filepath.Join(root, "b.png"), 8, 8)
@@ -185,6 +243,49 @@ func TestVideoThumbnail(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertWebP(t, data, 320)
+
+	vertical := filepath.Join(root, "vertical.mp4")
+	vcmd := exec.Command("ffmpeg", "-y", "-f", "lavfi",
+		"-i", "testsrc=duration=1:size=240x480:rate=5",
+		"-c:v", "libx264", "-pix_fmt", "yuv420p", "-loglevel", "error", vertical)
+	if output, err := vcmd.CombinedOutput(); err != nil {
+		t.Fatalf("create vertical test video: %v: %s", err, output)
+	}
+	vdata, err := service.Get(context.Background(), testItem("vertical.mp4", "verticalhash", "video/mp4"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertWebP(t, vdata, 320)
+}
+
+func TestServiceDeduplicatesConcurrentRequests(t *testing.T) {
+	root := t.TempDir()
+	writeTestJPEG(t, filepath.Join(root, "c.jpg"), 640, 480)
+	service := New(Options{DriveRoot: root, MaxDimension: 320})
+	defer service.Close()
+	item := testItem("c.jpg", "deduphash", "image/jpeg")
+
+	const callers = 8
+	results := make([][]byte, callers)
+	errs := make([]error, callers)
+	var wg sync.WaitGroup
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			results[idx], errs[idx] = service.Get(context.Background(), item)
+		}(i)
+	}
+	wg.Wait()
+	for i := 0; i < callers; i++ {
+		if errs[i] != nil {
+			t.Fatalf("caller %d err = %v", i, errs[i])
+		}
+		assertWebP(t, results[i], 320)
+		if !bytes.Equal(results[0], results[i]) {
+			t.Fatalf("caller %d got mismatched bytes", i)
+		}
+	}
 }
 
 func TestThrottlerGate(t *testing.T) {

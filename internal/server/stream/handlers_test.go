@@ -36,11 +36,17 @@ func (f *fakeResolver) GetByID(_ context.Context, id int64) (*domain.MediaItem, 
 }
 
 // fakeThumbs returns deterministic WebP-ish bytes.
-type fakeThumbs struct{ fail error }
+type fakeThumbs struct {
+	fail  error
+	empty bool
+}
 
 func (f fakeThumbs) Get(_ context.Context, item domain.MediaItem) ([]byte, error) {
 	if f.fail != nil {
 		return nil, f.fail
+	}
+	if f.empty {
+		return nil, nil
 	}
 	return []byte("RIFFxxxxWEBP:" + item.FileHash), nil
 }
@@ -269,6 +275,15 @@ func TestThumbnailEndpoint(t *testing.T) {
 	tsFail := serve(t, srvFail)
 	if r, _ := http.Get(tsFail.URL + "/thumbnail?mediaId=7"); r.StatusCode != http.StatusInternalServerError {
 		t.Errorf("failing thumb status = %d", r.StatusCode)
+	} else {
+		r.Body.Close()
+	}
+
+	// Disabled thumbnails (empty bytes without error) must return 503, not an empty 200 WebP.
+	srvEmpty := &Routes{DriveRoot: func() string { return "x" }, Resolver: res, Thumbnails: fakeThumbs{empty: true}}
+	tsEmpty := serve(t, srvEmpty)
+	if r, _ := http.Get(tsEmpty.URL + "/thumbnail/7"); r.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("empty thumb status = %d, want 503", r.StatusCode)
 	} else {
 		r.Body.Close()
 	}
