@@ -17,6 +17,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/image/webp"
 
@@ -414,5 +415,53 @@ func TestMemoryCacheEviction(t *testing.T) {
 	}
 	if cache.len() != 2 {
 		t.Fatalf("cache length = %d", cache.len())
+	}
+}
+
+func TestDiskCachePathHandlesEmojiAndUnsafeKeys(t *testing.T) {
+	root := t.TempDir()
+	cache := newDiskCache(root)
+
+	// Safe ASCII-prefixed keys keep the existing <hash[:2]>/<hash>.webp layout.
+	legacyHash := "b1bee1817c747da9f8eec7c10129671e"
+	wantLegacy := filepath.Join(cache.root, "b1", legacyHash+".webp")
+	if got := cache.path(legacyHash); got != wantLegacy {
+		t.Fatalf("legacy path = %q, want %q", got, wantLegacy)
+	}
+
+	// Emoji-prefixed, traversal, forbidden-char, invalid UTF-8, and long keys
+	// must resolve to valid UTF-8 paths strictly inside cache.root and round-trip.
+	keys := []string{
+		"🔥 I got y’all - gracemaryelee [REDDIT.TUBE].mp4_2275251_1780000000000",
+		"../escape",
+		"a/b/c",
+		"bad:name*?",
+		"trailing.",
+		"trailing ",
+		"",
+		string([]byte{0xff, 0xfe, 'a', 'b'}),
+		strings.Repeat("x", 240),
+	}
+	for _, key := range keys {
+		p := cache.path(key)
+		if !utf8.ValidString(p) {
+			t.Fatalf("path for %q is invalid UTF-8: %x", key, p)
+		}
+		dir := filepath.Base(filepath.Dir(p))
+		if !utf8.ValidString(dir) || dir == "." || dir == ".." {
+			t.Fatalf("invalid cache subdir %q for key %q", dir, key)
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil || strings.HasPrefix(rel, "..") {
+			t.Fatalf("path %q escaped cache root %q (err=%v)", p, root, err)
+		}
+		payload := []byte("webp-bytes-" + dir)
+		if err := cache.put(key, payload); err != nil {
+			t.Fatalf("put(%q) failed: %v", key, err)
+		}
+		got, ok := cache.get(key)
+		if !ok || !bytes.Equal(got, payload) {
+			t.Fatalf("get(%q) = (%q, %v), want %q", key, got, ok, payload)
+		}
 	}
 }

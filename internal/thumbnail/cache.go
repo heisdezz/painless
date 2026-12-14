@@ -2,9 +2,13 @@ package thumbnail
 
 import (
 	"container/list"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 // diskCache stores generated WebP thumbnails on the drive itself, so a
@@ -17,13 +21,45 @@ func newDiskCache(driveRoot string) *diskCache {
 	return &diskCache{root: filepath.Join(driveRoot, ".media_thumbnails")}
 }
 
-// path follows the <hash[:2]>/<hash>.webp layout.
+// path follows the <prefix>/<key>.webp layout. Safe ASCII-prefixed keys keep
+// <hash[:2]>/<hash>.webp to preserve existing on-drive caches; keys with
+// multi-byte prefixes (which would split UTF-8 runes), unsafe path characters,
+// or excessive length fall back deterministically to SHA-256 hex paths.
 func (c *diskCache) path(hash string) string {
-	prefix := hash
-	if len(prefix) > 2 {
-		prefix = prefix[:2]
+	if isSafeCacheKey(hash) {
+		prefix := hash
+		if len(prefix) > 2 {
+			prefix = prefix[:2]
+		}
+		return filepath.Join(c.root, prefix, hash+".webp")
 	}
-	return filepath.Join(c.root, prefix, hash+".webp")
+	sum := sha256.Sum256([]byte(hash))
+	hexHash := hex.EncodeToString(sum[:])
+	return filepath.Join(c.root, hexHash[:2], hexHash+".webp")
+}
+
+func isSafeCacheKey(hash string) bool {
+	if hash == "" || hash == "." || hash == ".." || len(hash) > 200 || !utf8.ValidString(hash) {
+		return false
+	}
+	// Trailing spaces or dots are stripped or rejected on NTFS/exFAT/Windows.
+	if last := hash[len(hash)-1]; last == ' ' || last == '.' {
+		return false
+	}
+	prefixLen := min(len(hash), 2)
+	for i := 0; i < prefixLen; i++ {
+		b := hash[i]
+		if b >= utf8.RuneSelf || b <= 0x20 || b == '.' || strings.ContainsRune(`<>:"/\|?*`, rune(b)) {
+			return false
+		}
+	}
+	for i := 0; i < len(hash); i++ {
+		b := hash[i]
+		if b < 0x20 || b == 0x7f || strings.ContainsRune(`<>:"/\|?*`, rune(b)) {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *diskCache) get(hash string) ([]byte, bool) {
