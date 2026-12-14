@@ -14,6 +14,7 @@ import (
 	lobetheme "github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"painless/internal/domain"
+	"painless/internal/format"
 	"painless/internal/ui/components/mediacard"
 	"painless/internal/ui/components/mediafilter"
 	"painless/internal/ui/components/thumbcache"
@@ -119,6 +120,8 @@ type Screen struct {
 	detailChan         chan detailResult
 	detailReveal       *mediacard.Reveal
 	detailRevealedPage int
+	detailGrid         mui.GridState
+	detailSkeletonGrid mui.GridState
 
 	// memberPage is the 1-based member page; nav.Pagination mutates it in
 	// place. membersFor caches which album+page+query+filter+sort the member
@@ -153,6 +156,7 @@ type Screen struct {
 	mergeOpen   bool
 	mergeSource *domain.AlbumSummary
 	mergeTarget string // album name or id string
+	mergeSearch mediafilter.DebouncedSearch
 	mergeErr    string
 
 	mu sync.RWMutex
@@ -171,6 +175,10 @@ func New(opts Options) *Screen {
 		onOpenItem:    opts.OnOpenItem,
 		albumsChan:    make(chan albumsResult, 1),
 		detailChan:    make(chan detailResult, 1),
+	}
+	s.detailGrid.Key = func(i int) any { return s.detailItems[i].ID }
+	s.detailGrid.Label = func(i int) string {
+		return format.BaseName(s.detailItems[i].CurrentRelativePath)
 	}
 	s.Reload()
 	return s
@@ -295,6 +303,7 @@ func (s *Screen) OpenAlbum(summary domain.AlbumSummary) {
 	s.detailSort = 0
 	s.detailLastBaseKey = ""
 	s.detailRevealedPage = 0
+	s.detailGrid = mui.GridState{Key: s.detailGrid.Key, Label: s.detailGrid.Label}
 	s.mu.Unlock()
 
 	s.loadDetailItems(summary.ID)

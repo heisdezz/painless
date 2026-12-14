@@ -523,6 +523,47 @@ func TestAlbumScreen_MergeModal(t *testing.T) {
 	if !tt.HasText("Destination Target Album:") {
 		t.Fatalf("expected destination album selector, got: %q", tt.Texts())
 	}
+
+	// Add another album so debounced search filtering can be verified.
+	repo.summaries = append(repo.summaries, domain.AlbumSummary{
+		Album:      domain.Album{ID: 3, Name: "Autumn 2025", RelativePath: "albums/autumn-2025"},
+		MediaCount: 4,
+	})
+	screen.Reload()
+	waitSummaries(t, tt, screen)
+
+	// Before debounce elapses, both targets remain visible ("2 available").
+	if !tt.HasText("2 available") {
+		t.Fatalf("expected 2 available merge targets, got: %q", tt.Texts())
+	}
+	screen.mergeSearch.Query = "Winter"
+	tt.Frame()
+	if !tt.HasText("2 available") {
+		t.Fatalf("search should be debounced before %v, got: %q", mediafilter.DebounceDelay, tt.Texts())
+	}
+
+	time.Sleep(mediafilter.DebounceDelay + 30*time.Millisecond)
+	tt.Frame()
+	if !tt.HasText("1 available") || !tt.HasText("Winter 2025") {
+		t.Fatalf("debounced search did not filter merge targets: %q", tt.Texts())
+	}
+
+	// Selecting the filtered target row and confirming merges into ID 2.
+	if err := tt.Click("8 items"); err != nil {
+		t.Fatal(err)
+	}
+	if screen.mergeTarget != "2" {
+		t.Fatalf("mergeTarget = %q, want \"2\"", screen.mergeTarget)
+	}
+	if err := tt.Click("Merge Albums"); err != nil {
+		t.Fatal(err)
+	}
+	if screen.mergeOpen {
+		t.Fatal("expected merge modal to close after confirmation")
+	}
+	if _, ok := repo.albums[1]; ok {
+		t.Fatal("expected source album 1 to be removed after merge")
+	}
 }
 
 func TestAlbumScreen_ConcurrentAccess(t *testing.T) {

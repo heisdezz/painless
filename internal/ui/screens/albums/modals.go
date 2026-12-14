@@ -5,13 +5,16 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
 	mui "github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/choice"
+	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
 	"github.com/lobehub/lobe-mygo/pkg/field"
+	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	lobetheme "github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"painless/internal/domain"
@@ -241,37 +244,75 @@ func (s *Screen) mergeModal(c *mui.Context, tk *lobetheme.Tokens) {
 		return
 	}
 
+	s.mergeSearch.Sync(s.services)
 	source := *s.mergeSource
+	query := strings.ToLower(strings.TrimSpace(s.mergeSearch.Committed))
 
-	options := make([]field.SelectOption, 0)
+	s.mu.RLock()
+	targets := make([]domain.AlbumSummary, 0, len(s.summaries))
 	for _, sum := range s.summaries {
-		if sum.ID != source.ID {
-			options = append(options, field.SelectOption{
-				Value: strconv.FormatInt(sum.ID, 10),
-				Label: sum.Name,
-			})
+		if sum.ID == source.ID {
+			continue
 		}
+		if query != "" {
+			nameMatch := strings.Contains(strings.ToLower(sum.Name), query)
+			descMatch := sum.Description != nil && strings.Contains(strings.ToLower(*sum.Description), query)
+			if !nameMatch && !descMatch {
+				continue
+			}
+		}
+		targets = append(targets, sum)
 	}
+	s.mu.RUnlock()
+
+	sort.SliceStable(targets, func(i, j int) bool {
+		return strings.ToLower(targets[i].Name) < strings.ToLower(targets[j].Name)
+	})
 
 	confirmed := feedback.Modal(c, &s.mergeOpen, feedback.ModalProps{
 		Title:      fmt.Sprintf("Merge Album %q", source.Name),
-		Width:      480,
+		Width:      500,
 		OkText:     "Merge Albums",
 		CancelText: "Cancel",
 	}, func() {
-		mui.Column(c).Padding(8, 0).Gap(14).Children(func() {
+		mui.Column(c).Padding(8, 0).Gap(12).Children(func() {
 			feedback.Alert(c, "Consolidation Notice", feedback.AlertProps{
 				Type:        feedback.Info,
 				Variant:     feedback.Soft,
 				Description: fmt.Sprintf("All media items from %q will be merged into the target album, and %q will be removed.", source.Name, source.Name),
 			})
 
-			mui.Text(c, "Destination Target Album:").FontSize(12).FontWeight(600).TextColor(tk.TextSecondary)
+			mui.Row(c).AlignItems(mui.Center).Children(func() {
+				mui.Text(c, "Destination Target Album:").FontSize(12).FontWeight(600).TextColor(tk.TextSecondary)
+				mui.Box(c).Grow(1)
+				mui.Text(c, fmt.Sprintf("%d available", len(targets))).FontSize(11).TextColor(tk.TextTertiary)
+			})
 
-			field.Select(c, &s.mergeTarget, field.SelectProps{
-				Options:     options,
-				Placeholder: "Select destination album...",
+			field.SearchBar(c, &s.mergeSearch.Query, field.SearchBarProps{
+				Placeholder: "Search destination album...",
+				Variant:     field.InputFilled,
 				Size:        lobetheme.Small,
+			}).FillWidth()
+
+			mui.Column(c).Height(220).Radius(tk.BorderRadius).Background(tk.BgLayout).
+				Border(1, tk.BorderSecondary).Clip().Children(func() {
+				if len(targets) == 0 {
+					msg := "No other albums available."
+					if query != "" {
+						msg = "No matching albums."
+					}
+					mui.Column(c).Fill().Center().Padding(16).Children(func() {
+						mui.Text(c, msg).FontSize(12).TextColor(tk.TextTertiary)
+					})
+					return
+				}
+				mui.Scroll(c).Fill().Padding(4).Children(func() {
+					mui.Column(c).Gap(2).Children(func() {
+						for _, sum := range targets {
+							s.mergeTargetRow(c, tk, sum)
+						}
+					})
+				})
 			})
 
 			if s.mergeErr != "" {
@@ -312,10 +353,50 @@ func (s *Screen) mergeModal(c *mui.Context, tk *lobetheme.Tokens) {
 		}
 		s.mergeSource = nil
 		s.mergeTarget = ""
+		s.mergeSearch.Reset()
 		s.mergeErr = ""
 		s.mu.Unlock()
 
 		s.Reload()
 		s.requestRedraw()
+	}
+}
+
+func (s *Screen) mergeTargetRow(c *mui.Context, tk *lobetheme.Tokens, sum domain.AlbumSummary) {
+	idStr := strconv.FormatInt(sum.ID, 10)
+	selected := s.mergeTarget == idStr
+
+	row := mui.ButtonBase(c).Key(sum.ID).Label(sum.Name).Row().FillWidth().
+		Padding(8, 10).Gap(8).Radius(tk.BorderRadiusSM).AlignItems(mui.Center).
+		Cursor(mui.CursorPointer)
+	bg, border := mui.Color{}, mui.Color{}
+	switch {
+	case selected:
+		bg, border = tk.FillSecondary, tk.Primary
+	case row.Hovered():
+		bg = tk.FillTertiary
+	}
+	row.Background(bg).Border(1, border)
+
+	row.Children(func() {
+		name := mui.Text(c, sum.Name).FontSize(13).Grow(1).MinWidth(0).SingleLine().Ellipsis("...")
+		if selected {
+			name.FontWeight(600).TextColor(tk.Text)
+		} else {
+			name.TextColor(tk.TextSecondary)
+		}
+		display.Tag(c, fmt.Sprintf("%d items", sum.MediaCount), display.TagProps{
+			Size:  lobetheme.Small,
+			Color: display.TagGray,
+		}).Shrink(0)
+		if selected {
+			mui.Icon(c, lucide.Check()).FontSize(14).TextColor(tk.Primary).Shrink(0)
+		}
+	})
+	if row.Clicked() {
+		s.mu.Lock()
+		s.mergeTarget = idStr
+		s.mergeErr = ""
+		s.mu.Unlock()
 	}
 }

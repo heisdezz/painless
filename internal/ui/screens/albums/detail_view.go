@@ -120,9 +120,7 @@ func (s *Screen) detailView(c *mui.Context, tk *lobetheme.Tokens) {
 			card.Reveal, card.RevealIndex = s.detailReveal, index
 			cards = append(cards, card)
 		}
-		mui.Scroll(c).Grow(1).Basis(0).Children(func() {
-			mediagrid.Strip(c, cards)
-		})
+		mediagrid.Grid(c, &s.detailGrid, cards).Grow(1)
 		s.memberPager(c)
 	})
 }
@@ -138,12 +136,11 @@ func (s *Screen) detailFilterBar(c *mui.Context) {
 	})
 }
 
-// memberSkeleton holds the member strip's place while the album's members
-// load: a wrapped row of the shared card-shaped skeleton tiles.
+// memberSkeleton holds the grid's place while the album's members load.
 func (s *Screen) memberSkeleton(c *mui.Context) {
-	mui.Scroll(c).Grow(1).Basis(0).Label("album-members-loading").Children(func() {
-		mediagrid.SkeletonStrip(c, 24)
-	})
+	mui.GridView(c, &s.detailSkeletonGrid, 24, mediacard.CardWidth, mediacard.CardHeight, func(int) {
+		mediacard.SkeletonTile(c)
+	}).Grow(1).Label("album-members-loading")
 }
 
 // memberPager pages through the album's members below the member grid.

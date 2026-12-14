@@ -324,6 +324,7 @@ func (s *Screen) openEditModal(sum domain.AlbumSummary) {
 func (s *Screen) openMergeModal(sum domain.AlbumSummary) {
 	s.mu.Lock()
 	s.mergeOpen, s.mergeSource, s.mergeTarget, s.mergeErr = true, &sum, "", ""
+	s.mergeSearch.Reset()
 	s.mu.Unlock()
 	s.requestRedraw()
 }

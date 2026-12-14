@@ -62,8 +62,8 @@ func TestAlbumMemberPagination(t *testing.T) {
 	if !tt.HasText("m061.jpg") || tt.HasText("m121.jpg") {
 		t.Fatalf("page 2 should show members 61-120: %q", tt.Texts())
 	}
-	if !tt.HasText("m120.jpg") || tt.HasText("m130.jpg") {
-		t.Fatalf("page 2 should not show page-3 members: %q", tt.Texts())
+	if len(screen.detailItems) != memberPageSize || screen.detailItems[len(screen.detailItems)-1].CurrentRelativePath != "photos/m120.jpg" || tt.HasText("m130.jpg") {
+		t.Fatalf("page 2 should contain members 61-120 and not show page-3 members: len=%d texts=%q", len(screen.detailItems), tt.Texts())
 	}
 }
 
