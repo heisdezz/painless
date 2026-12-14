@@ -2,6 +2,8 @@ package shell
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -202,7 +204,13 @@ func (l *libraryController) sync() {
 	l.shell.SetCatalog(mediaRepo, thumbs, libraryActions{store: l.store, media: mediaRepo, discover: screen, viewer: l.shell.Viewer()})
 	l.syncDashboard(drive, mediaRepo, albumRepo, thumbs)
 	l.shell.SetAlbums(albums.New(albums.Options{
-		Albums: albumRepository{albumRepo}, Media: mediaRepo, Thumbs: thumbs,
+		Albums: albumRepository{
+			AlbumRepo:   albumRepo,
+			media:       mediaRepo,
+			driveRoot:   drive.Path,
+			albumFolder: albumFolder,
+		},
+		Media: mediaRepo, Thumbs: thumbs,
 		ThumbsEnabled: l.shell.thumbsEnabledFn(),
 		DriveRoot:     drive.Path, ReadOnly: db.IsReadOnly(),
 	}))
@@ -272,7 +280,12 @@ func cachedMediaCount(media *storage.MediaRepo) func() int {
 	}
 }
 
-type albumRepository struct{ *storage.AlbumRepo }
+type albumRepository struct {
+	*storage.AlbumRepo
+	media       *storage.MediaRepo
+	driveRoot   string
+	albumFolder string
+}
 
 func (r albumRepository) ListSummaries(ctx context.Context) ([]domain.AlbumSummary, error) {
 	return r.List(ctx)
@@ -292,8 +305,128 @@ func (r albumRepository) Delete(ctx context.Context, id int64, soft bool) error 
 }
 
 func (r albumRepository) Merge(ctx context.Context, source, target int64) error {
+	if r.driveRoot != "" && r.media != nil {
+		if err := r.moveSourceFilesToTarget(ctx, source, target); err != nil {
+			return err
+		}
+	}
 	_, err := r.AlbumRepo.Merge(ctx, target, []int64{source})
 	return err
+}
+
+func (r albumRepository) moveSourceFilesToTarget(ctx context.Context, sourceID, targetID int64) error {
+	targetAlbum, err := r.AlbumRepo.GetByID(ctx, targetID)
+	if err != nil {
+		return err
+	}
+	if targetAlbum == nil {
+		return fmt.Errorf("target album %d does not exist", targetID)
+	}
+	targetDirAbs, err := r.resolveTargetAlbumDir(ctx, targetAlbum)
+	if err != nil {
+		return err
+	}
+
+	var sourceItems []domain.MediaItem
+	const pageSize = 500
+	for offset := 0; ; offset += pageSize {
+		page, err := r.media.List(ctx, domain.MediaListParams{
+			AlbumID: &sourceID,
+			Limit:   pageSize,
+			Offset:  offset,
+		})
+		if err != nil {
+			return fmt.Errorf("list source album %d items: %w", sourceID, err)
+		}
+		sourceItems = append(sourceItems, page.Items...)
+		if len(page.Items) == 0 || offset+len(page.Items) >= page.Total {
+			break
+		}
+	}
+
+	srcDirs := make(map[string]struct{})
+	for _, item := range sourceItems {
+		relPath := item.CurrentRelativePath
+		if relPath == "" {
+			relPath = item.OriginalRelativePath
+		}
+		if relPath == "" {
+			continue
+		}
+		srcAbs := filepath.Join(r.driveRoot, filepath.FromSlash(relPath))
+		if _, err := os.Stat(srcAbs); os.IsNotExist(err) {
+			continue
+		}
+		srcDirs[filepath.Dir(srcAbs)] = struct{}{}
+
+		destAbs := filepath.Join(targetDirAbs, filepath.Base(srcAbs))
+		finalDestAbs, isDup, colErr := fileops.ResolveCollision(destAbs, item.FileHash)
+		if colErr != nil {
+			return fmt.Errorf("resolve collision for %s: %w", destAbs, colErr)
+		}
+		if finalDestAbs != srcAbs {
+			if isDup {
+				_ = os.Remove(srcAbs)
+			} else if err := fileops.MoveFileNoReplace(srcAbs, finalDestAbs); err != nil {
+				return fmt.Errorf("move %s to %s: %w", srcAbs, finalDestAbs, err)
+			}
+		}
+
+		newRel, relErr := filepath.Rel(r.driveRoot, finalDestAbs)
+		if relErr != nil {
+			continue
+		}
+		newRelSlash := filepath.ToSlash(newRel)
+		if newRelSlash != item.CurrentRelativePath {
+			if err := r.media.UpdatePath(ctx, item.ID, newRelSlash); err != nil {
+				return fmt.Errorf("update path for media %d: %w", item.ID, err)
+			}
+		}
+	}
+
+	// Best-effort cleanup of now-empty source album directories.
+	for dir := range srcDirs {
+		if dir != targetDirAbs {
+			_ = os.Remove(dir)
+		}
+	}
+	return nil
+}
+
+func (r albumRepository) resolveTargetAlbumDir(ctx context.Context, target *domain.Album) (string, error) {
+	if page, err := r.media.List(ctx, domain.MediaListParams{AlbumID: &target.ID, Limit: 1}); err == nil && len(page.Items) > 0 {
+		rel := page.Items[0].CurrentRelativePath
+		if rel == "" {
+			rel = page.Items[0].OriginalRelativePath
+		}
+		if rel != "" {
+			cand := filepath.Dir(filepath.Join(r.driveRoot, filepath.FromSlash(rel)))
+			if library.WithinDrive(r.driveRoot, cand) {
+				if info, statErr := os.Stat(cand); statErr == nil && info.IsDir() {
+					return cand, nil
+				}
+			}
+		}
+	}
+
+	if target.RelativePath != "" {
+		cand := filepath.Join(r.driveRoot, filepath.FromSlash(target.RelativePath))
+		if info, err := os.Stat(cand); err == nil && info.IsDir() {
+			return cand, nil
+		}
+		if r.albumFolder != "" {
+			alt := filepath.Join(r.albumFolder, fileops.SanitizePathSegment(target.Name))
+			if info, err := os.Stat(alt); err == nil && info.IsDir() {
+				return alt, nil
+			}
+		}
+		if err := os.MkdirAll(cand, 0755); err != nil {
+			return "", fmt.Errorf("create target album directory %s: %w", cand, err)
+		}
+		return cand, nil
+	}
+
+	return fileops.EnsureAlbumDir(r.driveRoot, target.Name)
 }
 
 type scanInserter struct {

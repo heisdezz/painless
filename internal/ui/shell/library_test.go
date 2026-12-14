@@ -233,3 +233,78 @@ func TestLibraryIgnoresUnrelatedEvents(t *testing.T) {
 		t.Fatal("unrelated event opened a library")
 	}
 }
+
+func TestAlbumRepositoryMergeMovesFilesOnDisk(t *testing.T) {
+	root := t.TempDir()
+	db, err := storage.Open(root, storage.OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	albumRepo := storage.NewAlbumRepo(db)
+	mediaRepo := storage.NewMediaRepo(db)
+
+	srcAlbum, err := albumRepo.Create(ctx, domain.CreateAlbumInput{Name: "Source"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dstAlbum, err := albumRepo.Create(ctx, domain.CreateAlbumInput{Name: "Target"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srcDir := filepath.Join(root, "albums", "Source")
+	dstDir := filepath.Join(root, "albums", "Target")
+	if err := os.MkdirAll(srcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dstDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	srcFile := filepath.Join(srcDir, "clip.jpg")
+	if err := os.WriteFile(srcFile, []byte("source-bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := mediaRepo.InsertBatch(ctx, []domain.MediaItem{{
+		FileHash:             "hash-clip",
+		OriginalRelativePath: "albums/Source/clip.jpg",
+		CurrentRelativePath:  "albums/Source/clip.jpg",
+		MimeType:             "image/jpeg",
+		FileSize:             12,
+		AlbumID:              &srcAlbum.ID,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	repo := albumRepository{
+		AlbumRepo: albumRepo,
+		media:     mediaRepo,
+		driveRoot: root,
+	}
+	if err := repo.Merge(ctx, srcAlbum.ID, dstAlbum.ID); err != nil {
+		t.Fatalf("Merge failed: %v", err)
+	}
+
+	if _, err := os.Stat(srcFile); !os.IsNotExist(err) {
+		t.Fatalf("expected source file %s to be moved away, stat err=%v", srcFile, err)
+	}
+	movedFile := filepath.Join(dstDir, "clip.jpg")
+	if got, err := os.ReadFile(movedFile); err != nil || string(got) != "source-bytes" {
+		t.Fatalf("moved file = (%q, %v), want %q", got, err, "source-bytes")
+	}
+
+	page, err := mediaRepo.List(ctx, domain.MediaListParams{AlbumID: &dstAlbum.ID, Limit: 10})
+	if err != nil || len(page.Items) != 1 {
+		t.Fatalf("target album items = %+v, err=%v", page, err)
+	}
+	if page.Items[0].CurrentRelativePath != "albums/Target/clip.jpg" {
+		t.Fatalf("updated path = %q, want %q", page.Items[0].CurrentRelativePath, "albums/Target/clip.jpg")
+	}
+	if got, err := albumRepo.GetByID(ctx, srcAlbum.ID); err != nil || got != nil {
+		t.Fatalf("source album still exists: %+v, err=%v", got, err)
+	}
+}
