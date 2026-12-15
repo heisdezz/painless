@@ -24,7 +24,10 @@
 #
 # Exit codes: 0 success, 1 failure, 2 usage error, 3 unsupported platform.
 
-set -euo pipefail
+set -eu
+if (set -o pipefail 2>/dev/null); then
+  set -o pipefail
+fi
 
 REPO="heisdezz/painless"
 APP_NAME="Painless"
@@ -111,41 +114,44 @@ esac
 
 # --- find the release -------------------------------------------------------
 
-api="https://api.github.com/repos/$REPO/releases"
+web_base="https://github.com/$REPO/releases"
 if [ -n "$VERSION" ]; then
   case "$VERSION" in
     v*) tag="$VERSION" ;;
     *) tag="v$VERSION" ;;
   esac
-  release_url="$api/tags/$tag"
 else
   tag=""
-  release_url="$api/latest"
 fi
 
 step "Finding the ${tag:-newest} $APP_NAME release"
-if ! release_json="$(curl -fsSL "$release_url" 2>/dev/null)"; then
-  if [ -n "$tag" ]; then
-    die "release $tag not found in $REPO"
-  fi
-  die "no $APP_NAME releases are published in $REPO yet"
-fi
-[ -n "$release_json" ] || die "the GitHub API returned nothing for $REPO"
-
-# The tag names the assets, so read it back from the release itself.
 if [ -z "$tag" ]; then
-  tag="$(printf '%s' "$release_json" | tr ',' '\n' |
-    sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1)"
+  if ! effective_url="$(curl -fsSL --proto '=https' --tlsv1.2 -o /dev/null -w '%{url_effective}' "$web_base/latest")"; then
+    die "could not look up the newest $APP_NAME release in $REPO"
+  fi
+  case "$effective_url" in
+    */releases/tag/*) tag="${effective_url##*/releases/tag/}" ;;
+    *) die "no $APP_NAME releases are published in $REPO yet" ;;
+  esac
+  tag="${tag%%\?*}"
+  tag="${tag%%#*}"
   [ -n "$tag" ] || die "could not read the release tag"
 fi
+
+if ! assets_html="$(curl -fsSL --proto '=https' --tlsv1.2 "$web_base/expanded_assets/$tag")"; then
+  die "release $tag not found in $REPO"
+fi
+[ -n "$assets_html" ] || die "could not read assets for release $tag in $REPO"
+
 version="${tag#v}"
 note "$APP_NAME $version ($tag)"
 
 asset_url() {
   # An asset the release lacks finds nothing, which is not an error here.
-  printf '%s' "$release_json" | tr ',' '\n' |
-    sed -n 's/.*"browser_download_url"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' |
-    { grep -F "/$1" || true; } | head -n1
+  printf '%s' "$assets_html" |
+    grep -oE "/$REPO/releases/download/[^\"'[:space:]]+" |
+    { grep -F "/$1" || true; } | head -n1 |
+    sed -n 's|^|https://github.com|p'
 }
 
 archive_name="$SLUG-$version-linux-$ARCH.tar.gz"
@@ -218,6 +224,10 @@ fetch() {
   out="$2"
   name="$3"
   [ -n "$url" ] || die "release $tag has no $name"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    note "would download $name"
+    return 0
+  fi
   note "downloading $name"
   curl -fsSL --retry 3 --proto '=https' --tlsv1.2 -o "$out" "$url"
 }
