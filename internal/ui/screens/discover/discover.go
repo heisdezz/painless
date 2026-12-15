@@ -112,12 +112,14 @@ type Screen struct {
 	lastScanErr string
 
 	// Staging table state
-	stagedOps     []domain.StagedOperation
-	summary       domain.StagingSummary
-	albums        []string
-	albumMap      map[string]int64
-	albumNameByID map[int64]string
-	selectedItem  int64
+	stagedOps       []domain.StagedOperation
+	summary         domain.StagingSummary
+	albums          []string
+	albumMap        map[string]int64
+	albumNameByID   map[int64]string
+	selectedItem    int64
+	stagingExpanded bool
+	stagingList     mui.ListState
 
 	// Consolidate & execute modal state
 	modalOpen           bool
@@ -201,47 +203,56 @@ func (s *Screen) View(c *mui.Context) {
 	s.mu.RLock()
 	executing := s.isExecuting
 	stagedCount := len(s.stagedOps)
+	stagingExpanded := s.stagingExpanded
 	s.mu.RUnlock()
+	if stagedCount == 0 && stagingExpanded {
+		s.mu.Lock()
+		s.stagingExpanded = false
+		s.mu.Unlock()
+		stagingExpanded = false
+	}
 
 	container.Children(func() {
 		// 1. Banners, scanner controls and the ignorelist live in a capped
-		// scroll region: at zoom or in small windows they would otherwise
-		// push the staging table and the execute banner out of the viewport.
-		scrollGap := float32(12)
-		if stagedCount > 0 {
-			scrollGap = 10
-		}
-		scroll := mui.Scroll(c).Shrink(1).MaxHeightPercent(50).Clip().Gap(scrollGap)
-		if stagedCount == 0 {
-			// With nothing staged there is no staging table; let the scan
-			// section fill the window so no empty band shows below it.
-			scroll = scroll.Grow(1).MaxHeightPercent(100).Background(tk.BgLayout)
-		}
-		scroll.Children(func() {
-			s.driveBanner(c, tk, reveal, 0)
-			s.scaffoldBanner(c, tk)
-			s.albumFolderCard(c, tk, reveal, 1, stagedCount > 0)
-
-			// Scanner controls, ignorelist and live telemetry: side by side on
-			// standard widths, stacked cleanly on narrow windows.
-			if narrow {
-				mui.Column(c).Shrink(0).Gap(10).Children(func() {
-					s.scanControls(c, tk, reveal, 2)
-					s.scannerStatus(c, tk, reveal, 3)
-					s.ignoreList(c, tk, reveal, 4, stagedCount > 0)
-				})
-			} else {
-				mui.Row(c).Shrink(0).Gap(14).AlignItems(mui.Start).Children(func() {
-					mui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(scrollGap).Children(func() {
-						s.scanControls(c, tk, reveal, 2)
-						s.ignoreList(c, tk, reveal, 3, stagedCount > 0)
-					})
-					mui.Column(c).Width(280).Shrink(0).Children(func() {
-						s.scannerStatus(c, tk, reveal, 4)
-					})
-				})
+		// scroll region; when staging is expanded to fill the viewport, hide
+		// the upper section so the staging review takes the full height.
+		if stagedCount == 0 || !stagingExpanded {
+			scrollGap := float32(12)
+			if stagedCount > 0 {
+				scrollGap = 10
 			}
-		})
+			scroll := mui.Scroll(c).Shrink(1).MaxHeightPercent(50).Clip().Gap(scrollGap)
+			if stagedCount == 0 {
+				// With nothing staged there is no staging table; let the scan
+				// section fill the window so no empty band shows below it.
+				scroll = scroll.Grow(1).MaxHeightPercent(100).Background(tk.BgLayout)
+			}
+			scroll.Children(func() {
+				s.driveBanner(c, tk, reveal, 0)
+				s.scaffoldBanner(c, tk)
+				s.albumFolderCard(c, tk, reveal, 1, stagedCount > 0)
+
+				// Scanner controls, ignorelist and live telemetry: side by side on
+				// standard widths, stacked cleanly on narrow windows.
+				if narrow {
+					mui.Column(c).Shrink(0).Gap(10).Children(func() {
+						s.scanControls(c, tk, reveal, 2)
+						s.scannerStatus(c, tk, reveal, 3)
+						s.ignoreList(c, tk, reveal, 4, stagedCount > 0)
+					})
+				} else {
+					mui.Row(c).Shrink(0).Gap(14).AlignItems(mui.Start).Children(func() {
+						mui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(scrollGap).Children(func() {
+							s.scanControls(c, tk, reveal, 2)
+							s.ignoreList(c, tk, reveal, 3, stagedCount > 0)
+						})
+						mui.Column(c).Width(280).Shrink(0).Children(func() {
+							s.scannerStatus(c, tk, reveal, 4)
+						})
+					})
+				}
+			})
+		}
 
 		// 2. Virtual staging review table (or executing placeholder while running)
 		if stagedCount > 0 {

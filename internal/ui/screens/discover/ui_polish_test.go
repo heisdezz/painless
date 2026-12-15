@@ -159,6 +159,34 @@ func TestDiscoverStagingTableAndExecuteModalStates(t *testing.T) {
 	if !tt.HasText("2 items ready for consolidation") || !tt.HasText("1 albums") || !tt.HasText("1 delete") {
 		t.Fatalf("staging toolbar summary unexpected: %q", tt.Texts())
 	}
+	// Compact mode renders destination summary instead of all individual rows.
+	if !tt.HasText("Album: Trips") || !tt.HasText("Marked for Deletion") {
+		t.Fatalf("compact staging summary missing: %q", tt.Texts())
+	}
+	if tt.HasText("a.jpg") {
+		t.Fatalf("compact mode should not render individual row a.jpg: %q", tt.Texts())
+	}
+	smallRect, _ := tt.Find("2 items ready for consolidation")
+
+	// Expanding to full height hides the upper scan section and renders individual rows.
+	if err := tt.Click("Show All"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("a.jpg") || !tt.HasText("b.jpg") || tt.HasText("Scan Folder for Media") {
+		t.Fatalf("expanded mode should fill height and show individual rows: %q", tt.Texts())
+	}
+	expandedRect, _ := tt.Find("2 items ready for consolidation")
+	if expandedRect.Y >= smallRect.Y {
+		t.Fatalf("expanded staging header (Y=%.1f) should rise to fill upper height (was Y=%.1f)", expandedRect.Y, smallRect.Y)
+	}
+	if err := tt.Click("Summary"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("Scan Folder for Media") || tt.HasText("a.jpg") {
+		t.Fatalf("returning to Summary should restore upper section and summary view: %q", tt.Texts())
+	}
 
 	// Ignorelist collapses to a single summary row while items are staged and
 	// expands cleanly on demand.
