@@ -11,12 +11,12 @@ import (
 )
 
 type stubActions struct {
-	opened   domain.MediaItem
-	openedN  int
-	assigned []int64
-	removed  []int64
-	deleted  []int64
-	revealed domain.MediaItem
+	opened    domain.MediaItem
+	openedN   int
+	assigned  []int64
+	removed   []int64
+	deleted   []int64
+	revealed  domain.MediaItem
 	inspected domain.MediaItem
 }
 
@@ -24,9 +24,9 @@ func (s *stubActions) OpenInViewer(item domain.MediaItem, all []domain.MediaItem
 	s.opened = item
 	s.openedN = len(all)
 }
-func (s *stubActions) AssignToAlbum(ids []int64)   { s.assigned = ids }
-func (s *stubActions) RemoveFromAlbum(ids []int64) { s.removed = ids }
-func (s *stubActions) Delete(ids []int64)          { s.deleted = ids }
+func (s *stubActions) AssignToAlbum(ids []int64)     { s.assigned = ids }
+func (s *stubActions) RemoveFromAlbum(ids []int64)   { s.removed = ids }
+func (s *stubActions) Delete(ids []int64)            { s.deleted = ids }
 func (s *stubActions) Reveal(item domain.MediaItem)  { s.revealed = item }
 func (s *stubActions) Inspect(item domain.MediaItem) { s.inspected = item }
 func (s *stubActions) StartScan()                    {}

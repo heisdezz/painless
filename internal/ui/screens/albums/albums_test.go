@@ -911,9 +911,9 @@ func (f *fakeAlbumDetailActions) OpenInViewer(item domain.MediaItem, all []domai
 	f.opened = item
 	f.openedAll = all
 }
-func (f *fakeAlbumDetailActions) AssignToAlbum(ids []int64)   { f.assigned = ids }
-func (f *fakeAlbumDetailActions) RemoveFromAlbum(ids []int64) { f.removed = ids }
-func (f *fakeAlbumDetailActions) Delete(ids []int64)          { f.deleted = ids }
+func (f *fakeAlbumDetailActions) AssignToAlbum(ids []int64)     { f.assigned = ids }
+func (f *fakeAlbumDetailActions) RemoveFromAlbum(ids []int64)   { f.removed = ids }
+func (f *fakeAlbumDetailActions) Delete(ids []int64)            { f.deleted = ids }
 func (f *fakeAlbumDetailActions) Reveal(item domain.MediaItem)  { f.revealed = item }
 func (f *fakeAlbumDetailActions) Inspect(item domain.MediaItem) { f.inspected = item }
 func (f *fakeAlbumDetailActions) StartScan()                    {}
