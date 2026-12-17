@@ -20,6 +20,8 @@ type Item struct {
 	FormatLabel   string
 	Bitmap        *mui.Bitmap
 	Selected      bool
+	Pressed       bool
+	Handle        *mui.Handle
 	Menu          []overlay.MenuItem
 	OnClick       func(mui.Modifiers)
 	OnContext     func(string)
@@ -41,6 +43,8 @@ func (item Item) render(c *mui.Context, width float32) {
 		FormatLabel:   item.FormatLabel,
 		Bitmap:        item.Bitmap,
 		Selected:      item.Selected,
+		Pressed:       item.Pressed,
+		Handle:        item.Handle,
 		Items:         item.Menu,
 		OnClick:       item.OnClick,
 		OnContext:     item.OnContext,

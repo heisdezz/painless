@@ -561,3 +561,30 @@ func TestCatalogCaptureScreenshots(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCatalogDragSelect(t *testing.T) {
+	screen, _, _, actions := newTestScreen()
+	tt := mui.NewTester(screen.View, 1000, 700)
+	waitLoaded(t, tt, screen)
+
+	r1, ok1 := tt.Find("card cat.jpg")
+	r3, ok3 := tt.Find("card cat.mp4")
+	if !ok1 || !ok3 {
+		t.Fatal("missing catalog cards")
+	}
+	tt.Press(r1.X+8, r1.Y+8)
+	tt.Move(r3.X+r3.W/2, r3.Y+r3.H/2)
+	tt.Release(r3.X+r3.W/2, r3.Y+r3.H/2)
+	tt.Advance(200 * time.Millisecond)
+	tt.Frame()
+
+	if actions.opened.ID != 0 {
+		t.Fatalf("drag select opened viewer: %+v", actions.opened)
+	}
+	if screen.browser.Selection.Len() != 3 {
+		t.Fatalf("selected after drag = %v, want 3 items", screen.SelectedIDs())
+	}
+	if !tt.HasText("3 selected") {
+		t.Fatalf("expected '3 selected' in catalog action bar: %q", tt.Texts())
+	}
+}

@@ -1038,3 +1038,44 @@ func TestAlbumDetailReloadRefreshesOpenAlbum(t *testing.T) {
 		t.Fatalf("Reload did not refresh open album detail: %q", tt.Texts())
 	}
 }
+
+func TestAlbumDetailDragSelect(t *testing.T) {
+	repo := newMockAlbumRepo()
+	albumID := int64(1)
+	mediaRepo := &mockMediaRepo{items: []domain.MediaItem{
+		{ID: 101, AlbumID: &albumID, CurrentRelativePath: "photos/beach.jpg", FileSize: 2048, MimeType: "image/jpeg"},
+		{ID: 102, AlbumID: &albumID, CurrentRelativePath: "photos/sunset.png", FileSize: 4096, MimeType: "image/png"},
+		{ID: 103, AlbumID: &albumID, CurrentRelativePath: "videos/waves.mp4", FileSize: 8192, MimeType: "video/mp4"},
+	}}
+	actions := &fakeAlbumDetailActions{}
+	screen := New(Options{Albums: repo, Media: mediaRepo, Actions: actions})
+	screen.OpenAlbum(repo.summaries[0])
+
+	tt := mui.NewTester(screen.View, 1000, 700)
+	waitMembers(t, tt, screen, "beach.jpg")
+
+	// Enter select mode on beach.jpg, then drag-select across sunset.png and waves.mp4.
+	if err := tt.ClickWith(mui.Cmd, "beach.jpg"); err != nil {
+		t.Fatal(err)
+	}
+	r2, ok2 := tt.Find("card sunset.png")
+	r3, ok3 := tt.Find("card waves.mp4")
+	if !ok2 || !ok3 {
+		t.Fatal("missing album member cards")
+	}
+	tt.Press(r2.X+8, r2.Y+8)
+	tt.Move(r3.X+r3.W/2, r3.Y+r3.H/2)
+	tt.Release(r3.X+r3.W/2, r3.Y+r3.H/2)
+	tt.Advance(200 * time.Millisecond)
+	tt.Frame()
+
+	if actions.opened.ID != 0 {
+		t.Fatalf("drag select opened viewer: %+v", actions.opened)
+	}
+	if len(screen.SelectedIDs()) != 3 {
+		t.Fatalf("selected after drag = %v, want 3 items", screen.SelectedIDs())
+	}
+	if !tt.HasText("3 selected") {
+		t.Fatalf("expected '3 selected' in action bar: %q", tt.Texts())
+	}
+}

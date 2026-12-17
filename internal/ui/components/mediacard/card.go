@@ -88,6 +88,10 @@ type Props struct {
 	Bitmap *mui.Bitmap
 	// Selected draws the multi-select highlight.
 	Selected bool
+	// Pressed forces the pressed micro-motion when an ancestor handles pointer capture.
+	Pressed bool
+	// Handle optionally binds the card element for bounds/hit inspection.
+	Handle *mui.Handle
 	// Items is the context menu; empty disables the menu.
 	Items []overlay.MenuItem
 	// OnClick receives the click modifiers (Cmd/Shift) for select semantics.
@@ -115,6 +119,7 @@ type CardMotionProps struct {
 	Interactive   bool
 	Selected      bool
 	PressFeedback bool
+	ForcePressed  bool
 	Reveal        *Reveal
 	RevealIndex   int
 }
@@ -124,6 +129,9 @@ type CardMotionProps struct {
 func Render(c *mui.Context, p Props) {
 	tk := lobetheme.TokensOf(c)
 	card := mui.Column(c).Gap(8).Padding(10).Radius(tk.BorderRadius).AlignSelf(mui.Stretch)
+	if p.Handle != nil {
+		card.Bind(p.Handle)
+	}
 	if p.Width > 0 {
 		card.Width(p.Width)
 	} else {
@@ -189,6 +197,7 @@ func Render(c *mui.Context, p Props) {
 		Interactive:   p.OnClick != nil,
 		Selected:      p.Selected,
 		PressFeedback: p.OnClick != nil,
+		ForcePressed:  p.Pressed,
 		Reveal:        p.Reveal,
 		RevealIndex:   p.RevealIndex,
 	})
@@ -201,7 +210,7 @@ func ApplyCardMotion(c *mui.Context, card mui.Element, opts CardMotionProps) {
 	card.Transition(CardTransition)
 
 	hovered := opts.Interactive && card.Hovered()
-	pressed := opts.Interactive && opts.PressFeedback && card.Pressed()
+	pressed := opts.Interactive && opts.PressFeedback && (card.Pressed() || opts.ForcePressed)
 	if opts.Interactive {
 		card.Cursor(mui.CursorPointer)
 	}

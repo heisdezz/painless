@@ -168,3 +168,80 @@ func TestBrowserContextMenuAndReadOnly(t *testing.T) {
 		t.Fatalf("readOnly context menu missing non-mutating actions: %q", tt.Texts())
 	}
 }
+
+func TestBrowserDragSelectNormalAndSelectMode(t *testing.T) {
+	b := New()
+	actions := &stubActions{}
+	items := sampleItems()
+
+	tt := mui.NewTester(func(c *mui.Context) {
+		lobetheme.Apply(c)
+		mui.Column(c).Fill().Children(func() {
+			b.RenderGrid(c, items, nil, nil, actions, false)
+			b.RenderActionBar(c, "test-action-bar", actions, false)
+		})
+	}, 900, 600)
+
+	r1, ok1 := tt.Find("card cat.jpg")
+	r2, ok2 := tt.Find("card dog.png")
+	r3, ok3 := tt.Find("card clip.mp4")
+	if !ok1 || !ok2 || !ok3 {
+		t.Fatal("missing cards")
+	}
+
+	// 1. Drag from empty space below/around or across cards 1 and 2 selects both without opening viewer.
+	tt.Press(r1.X+4, r1.Y+4)
+	tt.Move(r2.X+r2.W/2, r2.Y+r2.H/2)
+	if !b.drag.active {
+		t.Fatal("expected marquee drag to become active")
+	}
+	if actions.opened.ID != 0 {
+		t.Fatalf("drag should not open viewer, got %+v", actions.opened)
+	}
+	if !b.Selection.Has(1) || !b.Selection.Has(2) || b.Selection.Has(3) {
+		t.Fatalf("marquee drag selection = %v, want [1 2]", b.SelectedIDs())
+	}
+
+	// Shrinking marquee back off card 2 unselects card 2 before release.
+	tt.Move(r1.X+20, r1.Y+20)
+	if !b.Selection.Has(1) || b.Selection.Has(2) {
+		t.Fatalf("shrunk marquee selection = %v, want [1]", b.SelectedIDs())
+	}
+	tt.Release(r1.X+20, r1.Y+20)
+	tt.Advance(200 * time.Millisecond)
+	tt.Frame()
+	if !b.Selection.Has(1) || b.Selection.Len() != 1 {
+		t.Fatalf("selection after release = %v, want [1]", b.SelectedIDs())
+	}
+
+	// 2. While in select mode (item 1 already selected), dragging over items 2 and 3
+	// preserves item 1 and adds items 2 and 3.
+	tt.Press(r2.X+10, r2.Y+10)
+	tt.Move(r3.X+r3.W/2, r3.Y+r3.H/2)
+	tt.Release(r3.X+r3.W/2, r3.Y+r3.H/2)
+	tt.Frame()
+	if b.Selection.Len() != 3 || !b.Selection.Has(1) || !b.Selection.Has(2) || !b.Selection.Has(3) {
+		t.Fatalf("select-mode drag selection = %v, want [1 2 3]", b.SelectedIDs())
+	}
+
+	// 3. Canceling a drag restores the pre-drag selection.
+	b.Selection.Clear()
+	b.Selection.Add(1)
+	tt.Frame()
+	tt.Press(r2.X+10, r2.Y+10)
+	tt.Move(r3.X+r3.W/2, r3.Y+r3.H/2)
+	if !b.Selection.Has(2) || !b.Selection.Has(3) {
+		t.Fatalf("mid-drag selection = %v, want [1 2 3]", b.SelectedIDs())
+	}
+	tt.CancelPress()
+	tt.Frame()
+	if b.Selection.Len() != 1 || !b.Selection.Has(1) {
+		t.Fatalf("canceled drag did not restore selection: %v", b.SelectedIDs())
+	}
+
+	// 4. Clicking empty background below cards without dragging clears selection.
+	tt.ClickAt(r3.X+r3.W/2, r3.Y+r3.H+40)
+	if b.Selection.Len() != 0 {
+		t.Fatalf("clicking empty background did not clear selection: %v", b.SelectedIDs())
+	}
+}
