@@ -229,6 +229,8 @@ func (s *Screen) deleteModal(c *mui.Context, tk *lobetheme.Tokens) {
 		if s.selectedAlbum != nil && s.selectedAlbum.ID == s.deleteTarget.ID {
 			s.selectedAlbum = nil
 			s.detailItems = nil
+			s.detailErr = nil
+			s.detailBrowser.Reset()
 		}
 		s.deleteTarget = nil
 		s.deleteErr = ""
@@ -350,6 +352,8 @@ func (s *Screen) mergeModal(c *mui.Context, tk *lobetheme.Tokens) {
 		if s.selectedAlbum != nil && s.selectedAlbum.ID == source.ID {
 			s.selectedAlbum = nil
 			s.detailItems = nil
+			s.detailErr = nil
+			s.detailBrowser.Reset()
 		}
 		s.mergeSource = nil
 		s.mergeTarget = ""

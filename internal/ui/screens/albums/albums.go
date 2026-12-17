@@ -14,7 +14,7 @@ import (
 	lobetheme "github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"painless/internal/domain"
-	"painless/internal/format"
+	"painless/internal/ui/components/mediabrowser"
 	"painless/internal/ui/components/mediacard"
 	"painless/internal/ui/components/mediafilter"
 	"painless/internal/ui/components/thumbcache"
@@ -84,6 +84,9 @@ type Options struct {
 	// OnOpenItem, when set, is invoked when a member card is clicked; the
 	// shell attaches the media viewer deep-link here.
 	OnOpenItem func(item domain.MediaItem, all []domain.MediaItem)
+	// Actions handles shared media commands (viewer, move, remove, delete,
+	// reveal, inspect) on album detail cards.
+	Actions mediabrowser.Actions
 }
 
 // Screen manages album browsing, member viewing, and modal lifecycle.
@@ -95,6 +98,7 @@ type Screen struct {
 	driveRoot     string
 	readOnly      bool
 	onOpenItem    func(domain.MediaItem, []domain.MediaItem)
+	actions       mediabrowser.Actions
 
 	services mui.Services
 
@@ -117,10 +121,12 @@ type Screen struct {
 
 	detailFetchKey     string
 	detailLoading      bool
+	detailErr          error
 	detailChan         chan detailResult
 	detailReveal       *mediacard.Reveal
 	detailRevealedPage int
-	detailGrid         mui.GridState
+	detailLoadedPage   int
+	detailBrowser      *mediabrowser.Browser
 	detailSkeletonGrid mui.GridState
 
 	// memberPage is the 1-based member page; nav.Pagination mutates it in
@@ -173,12 +179,10 @@ func New(opts Options) *Screen {
 		readOnly:      opts.ReadOnly || opts.Albums == nil,
 		deleteMode:    "soft",
 		onOpenItem:    opts.OnOpenItem,
+		actions:       opts.Actions,
 		albumsChan:    make(chan albumsResult, 1),
 		detailChan:    make(chan detailResult, 1),
-	}
-	s.detailGrid.Key = func(i int) any { return s.detailItems[i].ID }
-	s.detailGrid.Label = func(i int) string {
-		return format.BaseName(s.detailItems[i].CurrentRelativePath)
+		detailBrowser: mediabrowser.New(),
 	}
 	s.Reload()
 	return s
@@ -190,14 +194,85 @@ func (s *Screen) SetOnOpenItem(fn func(item domain.MediaItem, all []domain.Media
 	s.onOpenItem = fn
 }
 
-// Reload refreshes the list of album summaries. The query runs off-thread —
-// the library lives on the drive, so it must never block the UI thread — and
-// the screen keeps showing the previous summaries until the fresh ones land.
-func (s *Screen) Reload() {
-	if s.albums == nil {
+// SetActions attaches shared media actions after construction.
+func (s *Screen) SetActions(actions mediabrowser.Actions) {
+	s.actions = actions
+}
+
+// SelectedIDs returns the media item IDs currently selected in album detail.
+func (s *Screen) SelectedIDs() []int64 {
+	return s.detailBrowser.SelectedIDs()
+}
+
+// ClearSelection empties the active selection in album detail.
+func (s *Screen) ClearSelection() {
+	s.detailBrowser.ClearSelection()
+}
+
+func (s *Screen) effectiveActions() mediabrowser.Actions {
+	return albumActions{onOpenItem: s.onOpenItem, actions: s.actions}
+}
+
+type albumActions struct {
+	onOpenItem func(domain.MediaItem, []domain.MediaItem)
+	actions    mediabrowser.Actions
+}
+
+func (a albumActions) OpenInViewer(item domain.MediaItem, all []domain.MediaItem) {
+	if a.onOpenItem != nil {
+		a.onOpenItem(item, all)
 		return
 	}
+	if a.actions != nil {
+		a.actions.OpenInViewer(item, all)
+	}
+}
+
+func (a albumActions) AssignToAlbum(ids []int64) {
+	if a.actions != nil {
+		a.actions.AssignToAlbum(ids)
+	}
+}
+
+func (a albumActions) RemoveFromAlbum(ids []int64) {
+	if a.actions != nil {
+		a.actions.RemoveFromAlbum(ids)
+	}
+}
+
+func (a albumActions) Delete(ids []int64) {
+	if a.actions != nil {
+		a.actions.Delete(ids)
+	}
+}
+
+func (a albumActions) Reveal(item domain.MediaItem) {
+	if a.actions != nil {
+		a.actions.Reveal(item)
+	}
+}
+
+func (a albumActions) Inspect(item domain.MediaItem) {
+	if a.actions != nil {
+		a.actions.Inspect(item)
+	}
+}
+
+func (a albumActions) StartScan() {
+	if a.actions != nil {
+		a.actions.StartScan()
+	}
+}
+
+// Reload refreshes the list of album summaries and invalidates any cached
+// album detail page so an open album stays in sync with library mutations.
+func (s *Screen) Reload() {
 	s.mu.Lock()
+	s.membersFor = ""
+	if s.albums == nil {
+		s.mu.Unlock()
+		return
+	}
 	s.albumsLoading = true
 	s.mu.Unlock()
 	albums, ch, services := s.albums, s.albumsChan, s.services
@@ -222,6 +297,15 @@ func (s *Screen) drainResults() {
 				s.loadErr = r.err
 			} else {
 				s.summaries, s.loadErr = r.summaries, nil
+				if s.selectedAlbum != nil {
+					for i := range r.summaries {
+						if r.summaries[i].ID == s.selectedAlbum.ID {
+							updated := r.summaries[i]
+							s.selectedAlbum = &updated
+							break
+						}
+					}
+				}
 				if wasEmpty && len(s.summaries) > 0 {
 					s.galleryReveal = mediacard.NewReveal(time.Now(), revealPer, revealMax, revealDuration)
 				}
@@ -233,10 +317,18 @@ func (s *Screen) drainResults() {
 				s.detailFetchKey = ""
 				s.membersFor = r.key
 				s.detailLoading = false
+				s.detailErr = r.err
 				wasEmpty := len(s.detailItems) == 0
 				pageChanged := s.memberPage != s.detailRevealedPage
 				if r.err == nil {
 					s.detailItems, s.detailTotal = r.items, r.total
+					s.detailBrowser.ClampSelected(len(s.detailItems))
+					if len(s.detailItems) == 0 && s.detailTotal > 0 && s.memberPage > 1 {
+						if pages := (s.detailTotal + memberPageSize - 1) / memberPageSize; pages > 0 && s.memberPage > pages {
+							s.memberPage = pages
+							s.membersFor = ""
+						}
+					}
 					if len(r.items) > 0 && (wasEmpty || pageChanged) {
 						s.detailRevealedPage = s.memberPage
 						if wasEmpty {
@@ -295,6 +387,7 @@ func (s *Screen) OpenAlbum(summary domain.AlbumSummary) {
 	s.selectedAlbum = &summary
 	s.detailItems = nil
 	s.detailTotal = 0
+	s.detailErr = nil
 	s.memberPage = 1
 	s.membersFor = ""
 	s.detailFetchKey = ""
@@ -303,7 +396,8 @@ func (s *Screen) OpenAlbum(summary domain.AlbumSummary) {
 	s.detailSort = 0
 	s.detailLastBaseKey = ""
 	s.detailRevealedPage = 0
-	s.detailGrid = mui.GridState{Key: s.detailGrid.Key, Label: s.detailGrid.Label}
+	s.detailLoadedPage = 0
+	s.detailBrowser.Reset()
 	s.mu.Unlock()
 
 	s.loadDetailItems(summary.ID)
@@ -315,6 +409,8 @@ func (s *Screen) CloseDetail() {
 	s.mu.Lock()
 	s.selectedAlbum = nil
 	s.detailItems = nil
+	s.detailErr = nil
+	s.detailBrowser.Reset()
 	s.mu.Unlock()
 	s.Reload()
 	s.requestRedraw()
@@ -390,6 +486,10 @@ func (s *Screen) ensureDetailItems(albumID int64) {
 	current, fetching := s.membersFor, s.detailFetchKey
 	s.mu.RUnlock()
 	if current != want && fetching != want {
+		if s.memberPage != s.detailLoadedPage {
+			s.detailBrowser.ResetCursor()
+			s.detailLoadedPage = s.memberPage
+		}
 		s.loadDetailItems(albumID)
 	}
 }

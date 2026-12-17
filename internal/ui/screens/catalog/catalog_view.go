@@ -7,14 +7,11 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
-	lobetheme "github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"painless/internal/ui/components/mediacard"
-	"painless/internal/ui/components/mediagrid"
 )
 
 func (s *Screen) gridView(c *mui.Context) {
-	tk := lobetheme.TokensOf(c)
 	if s.loadErr != nil {
 		errCol := mui.Column(c.Key("catalog-error")).Grow(1).Center().Padding(24).Gap(12)
 		errCol.Children(func() {
@@ -57,18 +54,11 @@ func (s *Screen) gridView(c *mui.Context) {
 		})
 		return
 	}
-	_ = tk
-	cards := make([]mediagrid.Item, 0, len(items))
-	for index, item := range items {
-		card := s.mediaCard(index, item)
-		card.Reveal, card.RevealIndex = s.reveal, index
-		cards = append(cards, card)
-	}
-	grid := mediagrid.Grid(c, &s.grid, cards).Grow(1)
-	// Double-click or Enter on a focused cell also opens the viewer.
-	if grid.Submitted() && s.selected >= 0 && s.selected < len(items) {
-		s.actions.OpenInViewer(items[s.selected], items)
-	}
+	s.browser.RenderGrid(c, items, s.thumbCache, s.reveal, s.actions, false)
+}
+
+func (s *Screen) actionBar(c *mui.Context) {
+	s.browser.RenderActionBar(c, "catalog-action-bar", s.actions, false)
 }
 
 // skeletonGridView holds the grid's place while the first page loads: tiles

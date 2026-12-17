@@ -896,3 +896,145 @@ func TestAlbumsCaptureScreenshots(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+type fakeAlbumDetailActions struct {
+	opened    domain.MediaItem
+	openedAll []domain.MediaItem
+	assigned  []int64
+	removed   []int64
+	deleted   []int64
+	revealed  domain.MediaItem
+	inspected domain.MediaItem
+}
+
+func (f *fakeAlbumDetailActions) OpenInViewer(item domain.MediaItem, all []domain.MediaItem) {
+	f.opened = item
+	f.openedAll = all
+}
+func (f *fakeAlbumDetailActions) AssignToAlbum(ids []int64)   { f.assigned = ids }
+func (f *fakeAlbumDetailActions) RemoveFromAlbum(ids []int64) { f.removed = ids }
+func (f *fakeAlbumDetailActions) Delete(ids []int64)          { f.deleted = ids }
+func (f *fakeAlbumDetailActions) Reveal(item domain.MediaItem)  { f.revealed = item }
+func (f *fakeAlbumDetailActions) Inspect(item domain.MediaItem) { f.inspected = item }
+func (f *fakeAlbumDetailActions) StartScan()                    {}
+
+func TestAlbumDetailSharesCardSelectionContextMenuAndBatchBar(t *testing.T) {
+	repo := newMockAlbumRepo()
+	albumID := int64(1)
+	dur := 15
+	mediaRepo := &mockMediaRepo{items: []domain.MediaItem{
+		{ID: 101, AlbumID: &albumID, CurrentRelativePath: "photos/beach.jpg", FileSize: 2048, MimeType: "image/jpeg"},
+		{ID: 102, AlbumID: &albumID, CurrentRelativePath: "videos/waves.mp4", FileSize: 8192, MimeType: "video/mp4", DurationSeconds: &dur},
+	}}
+	actions := &fakeAlbumDetailActions{}
+	screen := New(Options{Albums: repo, Media: mediaRepo, Actions: actions})
+	screen.OpenAlbum(repo.summaries[0])
+
+	tt := mui.NewTester(screen.View, 1000, 700)
+	waitMembers(t, tt, screen, "beach.jpg")
+
+	// Card rendering matches catalog: no extra MIME subtype format badge on cards.
+	if tt.HasText("JPEG") || tt.HasText("MP4") {
+		t.Fatalf("album detail card should match library card without format tag: %q", tt.Texts())
+	}
+	if !tt.HasText("0:15") {
+		t.Fatalf("video duration badge missing on album detail card: %q", tt.Texts())
+	}
+
+	// Cmd+click enters selection mode without opening viewer.
+	if err := tt.ClickWith(mui.Cmd, "beach.jpg"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(200 * time.Millisecond)
+	tt.Frame()
+	if actions.opened.ID != 0 {
+		t.Fatalf("Cmd+click opened viewer: %+v", actions.opened)
+	}
+	if !tt.HasText("1 selected") || !tt.HasText("Move to Album...") || !tt.HasText("Remove from Album") || !tt.HasText("Delete Selected") {
+		t.Fatalf("missing batch action bar in album detail: %q", tt.Texts())
+	}
+
+	// Plain click in select mode adds waves.mp4 to selection.
+	if err := tt.Click("waves.mp4"); err != nil {
+		t.Fatal(err)
+	}
+	if len(screen.SelectedIDs()) != 2 {
+		t.Fatalf("selected = %v, want 2 items", screen.SelectedIDs())
+	}
+
+	// Batch Move to Album... dispatches selected IDs.
+	if err := tt.Click("Move to Album..."); err != nil {
+		t.Fatal(err)
+	}
+	if len(actions.assigned) != 2 {
+		t.Fatalf("assigned = %v, want 2 items", actions.assigned)
+	}
+
+	// Batch Remove from Album dispatches selected IDs.
+	if err := tt.Click("Remove from Album"); err != nil {
+		t.Fatal(err)
+	}
+	if len(actions.removed) != 2 {
+		t.Fatalf("removed = %v, want 2 items", actions.removed)
+	}
+
+	// Clear selection returns to normal click-to-open mode.
+	if err := tt.Click("Clear selection"); err != nil {
+		t.Fatal(err)
+	}
+	if len(screen.SelectedIDs()) != 0 {
+		t.Fatalf("expected cleared selection, got %v", screen.SelectedIDs())
+	}
+
+	// Right-click opens shared context menu.
+	rect, ok := tt.Find("card beach.jpg")
+	if !ok {
+		t.Fatal("card beach.jpg not found")
+	}
+	tt.RightClickAt(rect.X+10, rect.Y+10)
+	tt.Advance(time.Second)
+	tt.Frame()
+	if !tt.HasText("Open in Viewer") || !tt.HasText("Assign to Album...") || !tt.HasText("Inspect EXIF Metadata") {
+		t.Fatalf("context menu missing shared items: %q", tt.Texts())
+	}
+	if err := tt.Click("Inspect EXIF Metadata"); err != nil {
+		t.Fatal(err)
+	}
+	if actions.inspected.ID != 101 {
+		t.Fatalf("inspected = %+v, want id 101", actions.inspected)
+	}
+
+	// Cmd+click then Enter opens viewer via grid.Submitted().
+	if err := tt.ClickWith(mui.Cmd, "waves.mp4"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(0, mui.KeyEnter)
+	if actions.opened.ID != 102 {
+		t.Fatalf("Enter opened = %+v, want id 102", actions.opened)
+	}
+}
+
+func TestAlbumDetailReloadRefreshesOpenAlbum(t *testing.T) {
+	repo := newMockAlbumRepo()
+	albumID := int64(1)
+	mediaRepo := &mockMediaRepo{items: []domain.MediaItem{
+		{ID: 101, AlbumID: &albumID, CurrentRelativePath: "photos/beach.jpg", FileSize: 2048, MimeType: "image/jpeg"},
+	}}
+	screen := New(Options{Albums: repo, Media: mediaRepo})
+	screen.OpenAlbum(repo.summaries[0])
+
+	tt := mui.NewTester(screen.View, 1000, 700)
+	waitMembers(t, tt, screen, "beach.jpg")
+
+	mediaRepo.mu.Lock()
+	mediaRepo.items = append(mediaRepo.items, domain.MediaItem{
+		ID: 102, AlbumID: &albumID, CurrentRelativePath: "photos/sunset.png", FileSize: 4096, MimeType: "image/png",
+	})
+	mediaRepo.mu.Unlock()
+
+	screen.Reload()
+	waitMembers(t, tt, screen, "sunset.png")
+	if !tt.HasText("sunset.png") {
+		t.Fatalf("Reload did not refresh open album detail: %q", tt.Texts())
+	}
+}

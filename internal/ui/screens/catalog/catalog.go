@@ -13,7 +13,7 @@ import (
 	lobetheme "github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"painless/internal/domain"
-	"painless/internal/format"
+	"painless/internal/ui/components/mediabrowser"
 	"painless/internal/ui/components/mediacard"
 	"painless/internal/ui/components/mediafilter"
 	"painless/internal/ui/components/thumbcache"
@@ -31,26 +31,10 @@ type Thumbnailer interface {
 
 // Actions handles the commands offered by cards, the context menu and the
 // batch bar. Screens that are not built yet use NoopActions.
-type Actions interface {
-	OpenInViewer(item domain.MediaItem, all []domain.MediaItem)
-	AssignToAlbum(ids []int64)
-	RemoveFromAlbum(ids []int64)
-	Delete(ids []int64)
-	Reveal(item domain.MediaItem)
-	Inspect(item domain.MediaItem)
-	StartScan()
-}
+type Actions = mediabrowser.Actions
 
 // NoopActions discards commands until the other screens and services land.
-type NoopActions struct{}
-
-func (NoopActions) OpenInViewer(domain.MediaItem, []domain.MediaItem) {}
-func (NoopActions) AssignToAlbum([]int64)                             {}
-func (NoopActions) RemoveFromAlbum([]int64)                           {}
-func (NoopActions) Delete([]int64)                                    {}
-func (NoopActions) Reveal(domain.MediaItem)                           {}
-func (NoopActions) Inspect(domain.MediaItem)                          {}
-func (NoopActions) StartScan()                                        {}
+type NoopActions = mediabrowser.NoopActions
 
 type emptySource struct{}
 
@@ -107,10 +91,7 @@ type Screen struct {
 	lastRevealedPage int
 	skeletonGrid     mui.GridState
 
-	grid      mui.GridState
-	selected  int
-	pivot     int
-	selection mui.Selection[int64]
+	browser *mediabrowser.Browser
 
 	services mui.Services
 }
@@ -139,18 +120,11 @@ func New(opts Options) *Screen {
 		source:     opts.Source,
 		actions:    opts.Actions,
 		thumbCache: thumbcache.New(opts.Thumbs, opts.ThumbsEnabled, nil),
-		selected:   -1,
-		pivot:      -1,
+		browser:    mediabrowser.New(),
 		page:       &domain.MediaListPage{},
 		results:    make(chan pageResult, 1),
 		pageNum:    1,
 	}
-	screen.grid.Key = func(i int) any { return screen.page.Items[i].ID }
-	screen.grid.Label = func(i int) string {
-		return format.BaseName(screen.page.Items[i].CurrentRelativePath)
-	}
-	screen.grid.Selected = &screen.selected
-	screen.grid.Selection = &screen.selection
 	return screen
 }
 
@@ -184,7 +158,7 @@ func (s *Screen) load() {
 	}
 	if s.pageNum != s.loadedPage {
 		// The page-local grid cursor has no meaning on another page.
-		s.selected, s.pivot = -1, -1
+		s.browser.ResetCursor()
 		s.loadedPage = s.pageNum
 	}
 	s.fetchKey = key
@@ -215,9 +189,7 @@ func (s *Screen) drainResults() {
 				r.page = &domain.MediaListPage{}
 			}
 			s.page, s.loadedFor = r.page, r.key
-			if s.selected >= len(s.page.Items) {
-				s.selected = -1
-			}
+			s.browser.ClampSelected(len(s.page.Items))
 			// After deletions the stored page can sit past the end; snap back
 			// to the last non-empty page and refetch it next frame.
 			if len(s.page.Items) == 0 && s.page.Total > 0 && s.pageNum > 1 {
@@ -278,9 +250,10 @@ func (s *Screen) pager(c *mui.Context) {
 
 // SelectedIDs returns the IDs chosen in the grid.
 func (s *Screen) SelectedIDs() []int64 {
-	ids := make([]int64, 0, s.selection.Len())
-	for id := range s.selection.All() {
-		ids = append(ids, id)
-	}
-	return ids
+	return s.browser.SelectedIDs()
+}
+
+// ClearSelection empties the active grid selection.
+func (s *Screen) ClearSelection() {
+	s.browser.ClearSelection()
 }

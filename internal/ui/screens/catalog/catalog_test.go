@@ -213,7 +213,7 @@ func TestCatalogSelectionAndBatchAction(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if screen.selection.Len() == 0 {
+	if screen.browser.Selection.Len() == 0 {
 		t.Fatal("selecting from the context menu did not select the item")
 	}
 	if !tt.HasText("1 selected") || !tt.HasText("Move to Album...") {
@@ -251,7 +251,7 @@ func TestCatalogSelectModeAddsOnClick(t *testing.T) {
 	if actions.opened.ID != 0 {
 		t.Fatalf("select-mode click opened the viewer: %+v", actions.opened)
 	}
-	if screen.selection.Len() != 2 {
+	if screen.browser.Selection.Len() != 2 {
 		t.Fatalf("selection = %v, want both items", screen.SelectedIDs())
 	}
 }
@@ -268,7 +268,7 @@ func TestCatalogClickOpensViewer(t *testing.T) {
 	}
 	// Opening the viewer must not leave the card looking selected when the
 	// user navigates back.
-	if screen.selection.Len() != 0 {
+	if screen.browser.Selection.Len() != 0 {
 		t.Fatalf("plain click selected %v, want an empty selection", screen.SelectedIDs())
 	}
 }
@@ -283,7 +283,7 @@ func TestCatalogCmdClickSelectsWithoutOpening(t *testing.T) {
 	if actions.opened.ID != 0 {
 		t.Fatalf("Cmd-click should not open the viewer, got %+v", actions.opened)
 	}
-	if screen.selection.Len() == 0 {
+	if screen.browser.Selection.Len() == 0 {
 		t.Fatal("Cmd-click should toggle the grid selection")
 	}
 }

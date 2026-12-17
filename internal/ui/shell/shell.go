@@ -46,6 +46,7 @@ type Shell struct {
 	win        windowHost
 	maximized  bool
 	windowOffs []func()
+	moveModal  moveToAlbumState
 }
 
 // New creates a shell around store. A nil store gets a fresh one.
@@ -66,6 +67,7 @@ func New(store *state.Store) *Shell {
 		albums:      albums.New(albums.Options{}),
 		navWidth:    220,
 		navExpanded: true,
+		moveModal:   newMoveToAlbumState(),
 	}
 	shell.SetAlbums(shell.albums)
 	return shell
@@ -174,6 +176,8 @@ var shellThemeTransition = mui.ElementTransition{
 
 // View builds one frame of the app shell.
 func (s *Shell) View(c *mui.Context) {
+	s.moveModal.services = c.Services()
+	s.drainMoveModal()
 	uitheme.Apply(c)
 	tk := uitheme.Tokens(c)
 
@@ -187,6 +191,7 @@ func (s *Shell) View(c *mui.Context) {
 			s.sidebar(c, tk)
 			s.content(c, tk)
 		})
+		s.moveToAlbumModal(c, tk)
 		s.toaster.Host(c)
 	})
 }

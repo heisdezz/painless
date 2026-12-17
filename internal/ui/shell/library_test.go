@@ -308,3 +308,166 @@ func TestAlbumRepositoryMergeMovesFilesOnDisk(t *testing.T) {
 		t.Fatalf("source album still exists: %+v, err=%v", got, err)
 	}
 }
+
+func TestAlbumDetailMoveAndRemoveFromAlbum(t *testing.T) {
+	root := t.TempDir()
+	db, err := storage.Open(root, storage.OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+	albumRepo := storage.NewAlbumRepo(db)
+	mediaRepo := storage.NewMediaRepo(db)
+
+	srcAlbum, err := albumRepo.Create(ctx, domain.CreateAlbumInput{Name: "Trip"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dstAlbum, err := albumRepo.Create(ctx, domain.CreateAlbumInput{Name: "Favorites"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srcDir := filepath.Join(root, "albums", "Trip")
+	if err := os.MkdirAll(srcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	srcFile1 := filepath.Join(srcDir, "one.jpg")
+	srcFile2 := filepath.Join(srcDir, "two.jpg")
+	if err := os.WriteFile(srcFile1, []byte("one-bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(srcFile2, []byte("two-bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mediaRepo.InsertBatch(ctx, []domain.MediaItem{
+		{
+			FileHash:             "hash-one",
+			OriginalRelativePath: "albums/Trip/one.jpg",
+			CurrentRelativePath:  "albums/Trip/one.jpg",
+			MimeType:             "image/jpeg",
+			FileSize:             9,
+			AlbumID:              &srcAlbum.ID,
+		},
+		{
+			FileHash:             "hash-two",
+			OriginalRelativePath: "albums/Trip/two.jpg",
+			CurrentRelativePath:  "albums/Trip/two.jpg",
+			MimeType:             "image/jpeg",
+			FileSize:             9,
+			AlbumID:              &srcAlbum.ID,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	store := state.NewStore()
+	shell := New(store)
+	library := newLibraryController(store, shell)
+	defer library.Close()
+
+	events := store.Bus.Subscribe(16)
+	defer events.Cancel()
+
+	store.ApplyDrives([]domain.DriveInfo{{
+		ID: "move-drive", Name: "Move drive", Path: root,
+		Type: domain.DriveTypeExternal, Status: domain.DriveStatusMounted, HasLibrary: true,
+	}})
+	library.HandleEvent(state.Event{Kind: state.EventActiveDriveChange})
+
+	store.Navigate(state.ScreenAlbums)
+	tt := mui.NewTester(shell.View, 1200, 800)
+
+	pumpUntil := func(cond func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			for {
+				select {
+				case ev := <-events.C:
+					library.HandleEvent(ev)
+				default:
+					goto drained
+				}
+			}
+		drained:
+			tt.Frame()
+			if cond() {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("condition not met; texts = %q", tt.Texts())
+	}
+
+	pumpUntil(func() bool { return tt.HasText("Trip") })
+	if err := tt.Click("Trip"); err != nil {
+		t.Fatal(err)
+	}
+	pumpUntil(func() bool { return tt.HasText("one.jpg") && tt.HasText("two.jpg") })
+
+	// Select one.jpg and move it to Favorites via the shared batch action bar & modal.
+	if err := tt.ClickWith(mui.Cmd, "one.jpg"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(200 * time.Millisecond)
+	tt.Frame()
+	if !tt.HasText("1 selected") || !tt.HasText("Move to Album...") {
+		t.Fatalf("expected action bar in album detail: %q", tt.Texts())
+	}
+	if err := tt.Click("Move to Album..."); err != nil {
+		t.Fatal(err)
+	}
+	pumpUntil(func() bool { return tt.HasText("Move to Album") && tt.HasText("Favorites") })
+
+	if err := tt.Click("Favorites"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("Move Items"); err != nil {
+		t.Fatal(err)
+	}
+	pumpUntil(func() bool { return !tt.HasText("one.jpg") && !shell.moveModal.open })
+
+	if len(shell.Albums().SelectedIDs()) != 0 {
+		t.Fatalf("selection not cleared after move: %v", shell.Albums().SelectedIDs())
+	}
+	movedPath := filepath.Join(root, "albums", "Favorites", "one.jpg")
+	if _, err := os.Stat(movedPath); err != nil {
+		t.Fatalf("expected moved file at %s: %v", movedPath, err)
+	}
+
+	// Wait for the confirmation toast to dismiss before interacting with the
+	// bottom-right batch bar again.
+	tt.Advance(5 * time.Second)
+	tt.Frame()
+
+	// Select two.jpg and remove it from the album.
+	if err := tt.ClickWith(mui.Cmd, "two.jpg"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(200 * time.Millisecond)
+	tt.Frame()
+	if err := tt.Click("Remove from Album"); err != nil {
+		t.Fatal(err)
+	}
+	pumpUntil(func() bool { return !tt.HasText("two.jpg") })
+
+	dbCheck, err := storage.Open(root, storage.OpenOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dbCheck.Close()
+	checkRepo := storage.NewMediaRepo(dbCheck)
+	favPage, err := checkRepo.List(ctx, domain.MediaListParams{AlbumID: &dstAlbum.ID, Limit: 10})
+	if err != nil || len(favPage.Items) != 1 || favPage.Items[0].CurrentRelativePath != "albums/Favorites/one.jpg" {
+		t.Fatalf("Favorites items = %+v, err=%v", favPage, err)
+	}
+	tripPage, err := checkRepo.List(ctx, domain.MediaListParams{AlbumID: &srcAlbum.ID, Limit: 10})
+	if err != nil || len(tripPage.Items) != 0 {
+		t.Fatalf("Trip items after move & remove = %+v, err=%v", tripPage, err)
+	}
+}

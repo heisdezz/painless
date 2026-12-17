@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"painless/internal/domain"
@@ -19,14 +21,20 @@ import (
 	"painless/internal/ui/screens/viewer"
 )
 
-// libraryActions routes catalog commands to the screens that own them. Start
-// Scan and Delete open Discover, where the work is reviewed before it touches
-// the disk. OpenInViewer and Inspect open the media viewer.
+// libraryActions routes catalog and album detail commands to the screens and
+// services that own them. Start Scan and Delete open Discover, where the work
+// is reviewed before it touches the disk. OpenInViewer and Inspect open the
+// media viewer.
 type libraryActions struct {
-	store    *state.Store
-	media    *storage.MediaRepo
-	discover *discover.Screen
-	viewer   *viewer.Screen
+	store       *state.Store
+	shell       *Shell
+	media       *storage.MediaRepo
+	albums      *storage.AlbumRepo
+	discover    *discover.Screen
+	viewer      *viewer.Screen
+	driveRoot   string
+	albumFolder string
+	readOnly    bool
 }
 
 // openViewer loads an item into the viewer with its navigation context and
@@ -41,11 +49,59 @@ func (a libraryActions) openViewer(item domain.MediaItem, all []domain.MediaItem
 func (a libraryActions) OpenInViewer(item domain.MediaItem, all []domain.MediaItem) {
 	a.openViewer(item, all)
 }
-func (a libraryActions) AssignToAlbum([]int64)         {}
-func (a libraryActions) RemoveFromAlbum([]int64)       {}
-func (a libraryActions) Reveal(domain.MediaItem)       {}
+func (a libraryActions) AssignToAlbum(ids []int64) {
+	if a.readOnly || a.shell == nil || len(ids) == 0 {
+		return
+	}
+	a.shell.openMoveToAlbumModal(ids, a.albums, a.media, a.driveRoot, a.albumFolder)
+}
+func (a libraryActions) RemoveFromAlbum(ids []int64) {
+	if a.readOnly || a.media == nil || len(ids) == 0 {
+		return
+	}
+	if a.shell == nil {
+		_, _ = a.media.RemoveFromAlbum(context.Background(), ids)
+		return
+	}
+	media, ch, services := a.media, a.shell.moveModal.removeChan, a.shell.moveModal.services
+	copied := append([]int64(nil), ids...)
+	go func() {
+		_, err := media.RemoveFromAlbum(context.Background(), copied)
+		ch <- removeDoneResult{count: len(copied), err: err}
+		services.Invalidate()
+	}()
+}
+func (a libraryActions) Reveal(item domain.MediaItem) {
+	if a.driveRoot == "" || item.CurrentRelativePath == "" {
+		return
+	}
+	absPath := filepath.Join(a.driveRoot, filepath.FromSlash(item.CurrentRelativePath))
+	if !library.WithinDrive(a.driveRoot, absPath) {
+		return
+	}
+	if _, err := os.Stat(absPath); err != nil {
+		if a.shell != nil && a.shell.toaster != nil {
+			a.shell.toaster.Error("File not found", err.Error())
+		}
+		return
+	}
+	go revealInFileManager(absPath)
+}
 func (a libraryActions) Inspect(item domain.MediaItem) { a.openViewer(item, nil) }
 func (a libraryActions) StartScan()                    { a.store.Navigate(state.ScreenDiscover) }
+
+func revealInFileManager(absPath string) {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", "-R", absPath)
+	case "windows":
+		cmd = exec.Command("explorer.exe", "/select,"+absPath)
+	default:
+		cmd = exec.Command("xdg-open", filepath.Dir(absPath))
+	}
+	_ = cmd.Start()
+}
 
 // newViewer builds a viewer screen; nil dependencies yield a viewer that
 // shows its empty state until the library controller binds a drive.
@@ -201,7 +257,18 @@ func (l *libraryController) sync() {
 	screen.ReloadAlbums()
 	l.shell.SetDiscover(screen)
 	l.shell.SetViewer(newViewer(l.store, l.redraw, drive.Path, mediaRepo, thumbs.Throttler()))
-	l.shell.SetCatalog(mediaRepo, thumbs, libraryActions{store: l.store, media: mediaRepo, discover: screen, viewer: l.shell.Viewer()})
+	actions := libraryActions{
+		store:       l.store,
+		shell:       l.shell,
+		media:       mediaRepo,
+		albums:      albumRepo,
+		discover:    screen,
+		viewer:      l.shell.Viewer(),
+		driveRoot:   drive.Path,
+		albumFolder: albumFolder,
+		readOnly:    db.IsReadOnly(),
+	}
+	l.shell.SetCatalog(mediaRepo, thumbs, actions)
 	l.syncDashboard(drive, mediaRepo, albumRepo, thumbs)
 	l.shell.SetAlbums(albums.New(albums.Options{
 		Albums: albumRepository{
@@ -212,7 +279,9 @@ func (l *libraryController) sync() {
 		},
 		Media: mediaRepo, Thumbs: thumbs,
 		ThumbsEnabled: l.shell.thumbsEnabledFn(),
+		RefreshWindow: l.redraw,
 		DriveRoot:     drive.Path, ReadOnly: db.IsReadOnly(),
+		Actions: actions,
 	}))
 }
 
@@ -240,6 +309,7 @@ func (l *libraryController) selectLibraryRoot(driveRoot, path string) {
 // once canceled scanner and staging jobs have left it.
 func (l *libraryController) Close() {
 	done := l.shell.Discover().Close()
+	l.shell.closeMoveToAlbumModal()
 	l.shell.SetDiscover(discover.New(discover.Options{}))
 	l.shell.SetAlbums(albums.New(albums.Options{}))
 	l.shell.SetCatalog(nil, nil, libraryActions{store: l.store})
@@ -344,8 +414,23 @@ func (r albumRepository) moveSourceFilesToTarget(ctx context.Context, sourceID, 
 		}
 	}
 
+	srcDirs, err := r.moveFilesToDir(ctx, sourceItems, targetDirAbs)
+	if err != nil {
+		return err
+	}
+
+	// Best-effort cleanup of now-empty source album directories.
+	for dir := range srcDirs {
+		if dir != targetDirAbs {
+			_ = os.Remove(dir)
+		}
+	}
+	return nil
+}
+
+func (r albumRepository) moveFilesToDir(ctx context.Context, items []domain.MediaItem, targetDirAbs string) (map[string]struct{}, error) {
 	srcDirs := make(map[string]struct{})
-	for _, item := range sourceItems {
+	for _, item := range items {
 		relPath := item.CurrentRelativePath
 		if relPath == "" {
 			relPath = item.OriginalRelativePath
@@ -362,13 +447,13 @@ func (r albumRepository) moveSourceFilesToTarget(ctx context.Context, sourceID, 
 		destAbs := filepath.Join(targetDirAbs, filepath.Base(srcAbs))
 		finalDestAbs, isDup, colErr := fileops.ResolveCollision(destAbs, item.FileHash)
 		if colErr != nil {
-			return fmt.Errorf("resolve collision for %s: %w", destAbs, colErr)
+			return nil, fmt.Errorf("resolve collision for %s: %w", destAbs, colErr)
 		}
 		if finalDestAbs != srcAbs {
 			if isDup {
 				_ = os.Remove(srcAbs)
 			} else if err := fileops.MoveFileNoReplace(srcAbs, finalDestAbs); err != nil {
-				return fmt.Errorf("move %s to %s: %w", srcAbs, finalDestAbs, err)
+				return nil, fmt.Errorf("move %s to %s: %w", srcAbs, finalDestAbs, err)
 			}
 		}
 
@@ -379,18 +464,11 @@ func (r albumRepository) moveSourceFilesToTarget(ctx context.Context, sourceID, 
 		newRelSlash := filepath.ToSlash(newRel)
 		if newRelSlash != item.CurrentRelativePath {
 			if err := r.media.UpdatePath(ctx, item.ID, newRelSlash); err != nil {
-				return fmt.Errorf("update path for media %d: %w", item.ID, err)
+				return nil, fmt.Errorf("update path for media %d: %w", item.ID, err)
 			}
 		}
 	}
-
-	// Best-effort cleanup of now-empty source album directories.
-	for dir := range srcDirs {
-		if dir != targetDirAbs {
-			_ = os.Remove(dir)
-		}
-	}
-	return nil
+	return srcDirs, nil
 }
 
 func (r albumRepository) resolveTargetAlbumDir(ctx context.Context, target *domain.Album) (string, error) {

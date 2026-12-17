@@ -13,11 +13,9 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/nav"
 	lobetheme "github.com/lobehub/lobe-mygo/pkg/theme"
 
-	"painless/internal/domain"
 	"painless/internal/format"
 	"painless/internal/ui/components/mediacard"
 	"painless/internal/ui/components/mediafilter"
-	"painless/internal/ui/components/mediagrid"
 )
 
 var detailEnterTransition = mui.ElementTransition{
@@ -89,6 +87,25 @@ func (s *Screen) detailView(c *mui.Context, tk *lobetheme.Tokens) {
 
 		s.detailFilterBar(c)
 
+		if s.detailErr != nil {
+			errCol := mui.Column(c.Key("album-detail-error")).Grow(1).Center().Padding(24).Gap(12)
+			errCol.Children(func() {
+				display.Empty(c, display.EmptyProps{
+					Icon:        lucide.AlertTriangle(),
+					Title:       "Could not load album media",
+					Description: s.detailErr.Error(),
+					Action: func() {
+						if action.Button(c, "Retry", action.ButtonProps{Variant: action.Primary}).Clicked() {
+							s.detailErr = nil
+							s.membersFor = ""
+						}
+					},
+				})
+			})
+			mediacard.ApplyMountFade(c, errCol, 6, 180*time.Millisecond)
+			return
+		}
+
 		if len(s.detailItems) == 0 {
 			if s.detailLoading {
 				s.memberSkeleton(c)
@@ -114,14 +131,9 @@ func (s *Screen) detailView(c *mui.Context, tk *lobetheme.Tokens) {
 			return
 		}
 
-		cards := make([]mediagrid.Item, 0, len(s.detailItems))
-		for index, item := range s.detailItems {
-			card := s.memberCard(item)
-			card.Reveal, card.RevealIndex = s.detailReveal, index
-			cards = append(cards, card)
-		}
-		mediagrid.Grid(c, &s.detailGrid, cards).Grow(1)
+		s.detailBrowser.RenderGrid(c, s.detailItems, s.thumbCache, s.detailReveal, s.effectiveActions(), s.readOnly)
 		s.memberPager(c)
+		s.detailBrowser.RenderActionBar(c, "album-action-bar", s.effectiveActions(), s.readOnly)
 	})
 }
 
@@ -131,6 +143,7 @@ func (s *Screen) detailFilterBar(c *mui.Context) {
 	mediafilter.Bar(c, mediafilter.BarProps{
 		Search:      &s.detailSearch.Query,
 		Placeholder: "Search album media",
+		ShortKey:    "mod+f",
 		Filter:      &s.detailFilter,
 		Sort:        &s.detailSort,
 	})
@@ -154,30 +167,9 @@ func (s *Screen) memberPager(c *mui.Context) {
 			PageSize:         memberPageSize,
 			HideOnSinglePage: true,
 			Size:             lobetheme.Small,
+			ShowTotal: func(total, from, to int) string {
+				return fmt.Sprintf("%d-%d of %d", from, to, total)
+			},
 		})
 	})
-}
-
-// memberCard reuses the library's fixed-size media tile for album members.
-func (s *Screen) memberCard(item domain.MediaItem) mediagrid.Item {
-	name := format.BaseName(item.CurrentRelativePath)
-	duration := ""
-	if item.DurationSeconds != nil && *item.DurationSeconds > 0 {
-		duration = format.Duration(*item.DurationSeconds)
-	}
-	return mediagrid.Item{
-		Key:           fmt.Sprintf("media-%d", item.ID),
-		Label:         "card " + name,
-		Name:          name,
-		SizeLabel:     format.Bytes(uint64(item.FileSize)),
-		DurationLabel: duration,
-		FormatLabel:   format.MimeSubtype(item.MimeType),
-		Bitmap:        s.thumbCache.Bitmap(item),
-		OnClick: func(mui.Modifiers) {
-			if s.onOpenItem != nil {
-				all := append([]domain.MediaItem(nil), s.detailItems...)
-				s.onOpenItem(item, all)
-			}
-		},
-	}
 }
